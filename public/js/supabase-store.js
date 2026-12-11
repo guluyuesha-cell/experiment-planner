@@ -76,7 +76,8 @@ export class SupabaseStore {
         owner:profiles!experiment_plans_user_id_fkey(id, full_name, email, role),
         reviewer:profiles!experiment_plans_reviewed_by_fkey(id, full_name, email),
         approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email)),
-        shares:plan_shares(id, shared_with, shared_by, created_at, member:profiles!plan_shares_shared_with_fkey(id, full_name, email))
+        shares:plan_shares(id, shared_with, shared_by, created_at, member:profiles!plan_shares_shared_with_fkey(id, full_name, email)),
+        comments:plan_comments(id, content, created_at, author:profiles!plan_comments_author_id_fkey(id, full_name, email, role))
       `)
       .order('updated_at', { ascending: false });
 
@@ -89,7 +90,8 @@ export class SupabaseStore {
             *,
             owner:profiles!experiment_plans_user_id_fkey(id, full_name, email, role),
             reviewer:profiles!experiment_plans_reviewed_by_fkey(id, full_name, email),
-            approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email))
+            approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email)),
+            comments:plan_comments(id, content, created_at, author:profiles!plan_comments_author_id_fkey(id, full_name, email, role))
           `)
           .order('updated_at', { ascending: false });
         if (fallback.error) throw new Error('加载实验计划失败：' + fallback.error.message);

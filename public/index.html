@@ -134,6 +134,9 @@
           </div>
         </div>
 
+        <!-- 类似 Excel Sheets 的项目分页标签栏（置顶展示：项目1、项目2、项目3...） -->
+        <div id="project-sheet-bar" class="sheet-tabs-bar sheet-tabs-top no-print" role="tablist" aria-label="项目工作表切换"></div>
+
         <!-- 统计卡片 -->
         <div class="stats-grid" id="stats-grid">
           <div class="stat-card">
@@ -188,11 +191,8 @@
           <button id="btn-clear-filters" class="btn btn-sm btn-ghost">清空筛选</button>
         </div>
 
-        <!-- 类似 Excel Sheets 的项目分页标签栏 -->
-        <div id="project-sheet-bar" class="sheet-tabs-bar no-print" role="tablist" aria-label="项目工作表切换"></div>
-
         <!-- 计划表格 -->
-        <div class="card table-card sheet-connected">
+        <div class="card table-card">
           <div class="table-responsive">
             <table class="data-table">
               <thead>
@@ -203,6 +203,7 @@
                   <th>起止时间</th>
                   <th>状态与进度</th>
                   <th>双管理员审批</th>
+                  <th>批注内容</th>
                   <th class="no-print text-right">操作</th>
                 </tr>
               </thead>

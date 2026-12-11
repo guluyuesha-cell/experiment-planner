@@ -310,6 +310,12 @@ export class DemoStore {
           .map((s) => ({
             ...s,
             member: this._stripPassword(state.users.find((u) => u.id === s.shared_with))
+          })),
+        comments: (state.comments || [])
+          .filter((c) => c.plan_id === p.id)
+          .map((c) => ({
+            ...c,
+            author: this._stripPassword(state.users.find((u) => u.id === c.author_id))
           }))
       }))
       .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));

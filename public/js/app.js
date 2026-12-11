@@ -239,14 +239,15 @@ function renderProjectSheetTabs() {
     </button>
   `;
 
-  for (const n of names) {
+  names.forEach((n, idx) => {
+    const label = /^项目\s*\d+/.test(n) ? n : `项目${idx + 1}：${n}`;
     html += `
       <button type="button" class="sheet-tab ${activeVal === n ? 'active' : ''}" data-sheet-project="${esc(n)}">
-        <span>📁 ${esc(n)}</span>
+        <span>📁 ${esc(label)}</span>
         <span class="sheet-tab-count">${countByName[n] || 0}</span>
       </button>
     `;
-  }
+  });
 
   if (unassignedCount > 0) {
     html += `
@@ -353,6 +354,19 @@ function renderPlanRow(p, isAdmin) {
     return `<span class="approval-mini-chip ${s.decision}">${icon} ${esc(s.label)}</span>`;
   }).join('');
 
+  const comments = [...(p.comments || [])].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  let commentsHtml = '<span class="comment-preview-empty">暂无批注</span>';
+  if (comments.length > 0) {
+    const latestTwo = comments.slice(0, 2);
+    commentsHtml = latestTwo.map((c) => {
+      const authorName = c.author?.full_name || c.author?.email || '用户';
+      return `<div class="comment-preview-item" title="${esc(authorName + '：' + c.content)}"><strong>${esc(authorName)}：</strong>${esc(c.content)}</div>`;
+    }).join('');
+    if (comments.length > 2) {
+      commentsHtml += `<span class="comment-preview-more">共 ${comments.length} 条批注，点击查看全部 →</span>`;
+    }
+  }
+
   return `
     <tr>
       <td>
@@ -379,6 +393,9 @@ function renderPlanRow(p, isAdmin) {
       <td>
         <span class="badge ${rv.cls}">${rv.label}</span>
         <div class="approval-mini-list">${slotHtml}</div>
+      </td>
+      <td>
+        <div class="comment-preview-box" data-action="comments" data-id="${esc(p.id)}">${commentsHtml}</div>
       </td>
       <td class="no-print text-right">
         <div class="row-actions">
@@ -428,14 +445,19 @@ function renderPlans() {
     groups.get(key).push(p);
   }
 
-  const colSpan = isAdmin ? 7 : 6;
+  const colSpan = isAdmin ? 8 : 7;
+  const allNames = getAllProjectNames();
   let html = '';
   for (const [projectName, list] of groups.entries()) {
     const approvedCnt = list.filter((x) => x.review_status === 'approved').length;
+    const pIdx = allNames.indexOf(projectName);
+    const groupLabel = pIdx >= 0 && !/^项目\s*\d+/.test(projectName)
+      ? `项目${pIdx + 1}：${projectName}`
+      : projectName;
     html += `
       <tr class="project-group-row">
         <td colspan="${colSpan}">
-          📁 ${esc(projectName)}
+          📁 ${esc(groupLabel)}
           <span class="project-group-count">共 ${list.length} 条计划 · 已双签通过 ${approvedCnt} 条</span>
         </td>
       </tr>
@@ -769,6 +791,9 @@ function buildExportRows() {
     const approvalSummary = slots
       .map((s) => `${s.label}:${s.decision === 'approved' ? '同意' : s.decision === 'needs_revision' ? '需修改' : '待审批'}`)
       .join(' / ');
+    const commentsText = (p.comments || [])
+      .map((c) => `${c.author?.full_name || c.author?.email || '用户'}：${c.content}`)
+      .join(' | ');
     return {
       所属项目: p.project_name || '未归类项目',
       实验名称: p.title,
@@ -780,6 +805,7 @@ function buildExportRows() {
       完成进度: `${p.progress_percent}%`,
       双管理员审批状态: (REVIEW_MAP[p.review_status] || {}).label || p.review_status,
       两位管理员明细: approvalSummary,
+      批注内容: commentsText,
       实验内容与备注: p.description || '',
       最近更新时间: formatDateTime(p.updated_at)
     };
@@ -1101,6 +1127,7 @@ function bindEvents() {
     if (!target) return;
     const { action, id } = target.dataset;
     if (action === 'detail') openDetailModal(id);
+    else if (action === 'comments') openDetailModal(id, 'comments');
     else if (action === 'edit') openPlanModal(allPlans.find((p) => p.id === id));
     else if (action === 'delete') handleDeletePlan(id);
   });
@@ -1226,6 +1253,7 @@ function bindEvents() {
       $('comment-input').value = '';
       toast('批注已发送', 'success');
       await refreshPlanDetails();
+      await refreshAllData();
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -1240,6 +1268,7 @@ function bindEvents() {
       await store.deleteComment(btn.dataset.delComment);
       toast('已删除批注', 'success');
       await refreshPlanDetails();
+      await refreshAllData();
     } catch (err) {
       toast(err.message, 'error');
     }
