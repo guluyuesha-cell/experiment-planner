@@ -332,46 +332,71 @@ export class SupabaseStore {
     return data || [];
   }
 
-  async adminResetPassword(targetUserId, newPassword) {
-    const { data: { session } } = await this.client.auth.getSession();
-    if (!session?.access_token) throw new Error('请重新登录');
+  async adminResetPassword(targetUserId, newPassword, targetEmail) {
+    if (this.adminActionsEnabled) {
+      const { data: { session } } = await this.client.auth.getSession();
+      if (!session?.access_token) throw new Error('请重新登录');
 
-    const res = await fetch('/api/admin-users', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`
-      },
-      body: JSON.stringify({
-        action: 'reset_password',
-        targetUserId,
-        newPassword
-      })
+      const res = await fetch('/api/admin-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          action: 'reset_password',
+          targetUserId,
+          newPassword
+        })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '重置密码失败');
+      return json;
+    }
+
+    // 静态托管模式（如 GitHub Pages）：直接通过 Supabase 发送重置密码邮件
+    if (!targetEmail) throw new Error('缺少成员邮箱，无法发送重置邮件');
+    const { error } = await this.client.auth.resetPasswordForEmail(targetEmail, {
+      redirectTo: window.location.origin + window.location.pathname
     });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || '重置密码失败');
-    return json;
+    if (error) throw new Error('发送密码重置邮件失败：' + error.message);
+    return { ok: true, message: `已向 ${targetEmail} 发送密码重置邮件` };
   }
 
   async adminToggleUserActive(targetUserId, isActive) {
-    const { data: { session } } = await this.client.auth.getSession();
-    if (!session?.access_token) throw new Error('请重新登录');
+    if (this.adminActionsEnabled) {
+      const { data: { session } } = await this.client.auth.getSession();
+      if (!session?.access_token) throw new Error('请重新登录');
 
-    const res = await fetch('/api/admin-users', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`
-      },
-      body: JSON.stringify({
-        action: 'toggle_active',
-        targetUserId,
-        isActive
-      })
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || '更新账号状态失败');
-    return json;
+      const res = await fetch('/api/admin-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          action: 'toggle_active',
+          targetUserId,
+          isActive
+        })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '更新账号状态失败');
+      return json;
+    }
+
+    // 静态托管模式（如 GitHub Pages）：通过管理员 RLS 策略直接更新 profiles.is_active
+    // 被禁用账号在数据库 RLS 层与登录检查层均会被立即拦截
+    const { error } = await this.client
+      .from('profiles')
+      .update({ is_active: Boolean(isActive) })
+      .eq('id', targetUserId);
+    if (error) throw new Error('更新账号状态失败：' + error.message);
+    return {
+      ok: true,
+      is_active: Boolean(isActive),
+      message: isActive ? '已恢复该账号权限' : '已禁用该账号'
+    };
   }
 }
 

@@ -875,8 +875,10 @@ function bindEvents() {
   $('reset-pw-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      await store.adminResetPassword($('reset-pw-userid').value, $('reset-pw-input').value.trim());
-      toast('成员密码已重置', 'success');
+      const uid = $('reset-pw-userid').value;
+      const member = allMembers.find((u) => u.id === uid);
+      const res = await store.adminResetPassword(uid, $('reset-pw-input').value.trim(), member?.email);
+      toast(res?.message || '成员密码已重置', 'success');
       closeModal('reset-pw-modal');
     } catch (err) {
       toast(err.message, 'error');
