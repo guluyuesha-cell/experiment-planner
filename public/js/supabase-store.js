@@ -75,12 +75,50 @@ export class SupabaseStore {
         *,
         owner:profiles!experiment_plans_user_id_fkey(id, full_name, email, role),
         reviewer:profiles!experiment_plans_reviewed_by_fkey(id, full_name, email),
-        approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email))
+        approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email)),
+        shares:plan_shares(id, shared_with, shared_by, created_at, member:profiles!plan_shares_shared_with_fkey(id, full_name, email))
       `)
       .order('updated_at', { ascending: false });
 
-    if (error) throw new Error('加载实验计划失败：' + error.message);
+    if (error) {
+      // 如果尚未执行 V3 升级脚本导致 plan_shares 表不存在，自动降级查询避免整页报错
+      if (String(error.message || '').includes('plan_shares')) {
+        const fallback = await this.client
+          .from('experiment_plans')
+          .select(`
+            *,
+            owner:profiles!experiment_plans_user_id_fkey(id, full_name, email, role),
+            reviewer:profiles!experiment_plans_reviewed_by_fkey(id, full_name, email),
+            approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email))
+          `)
+          .order('updated_at', { ascending: false });
+        if (fallback.error) throw new Error('加载实验计划失败：' + fallback.error.message);
+        return (fallback.data || []).map((p) => ({ ...p, shares: [] }));
+      }
+      throw new Error('加载实验计划失败：' + error.message);
+    }
     return data || [];
+  }
+
+  async sharePlan(planId, targetUserId) {
+    const { data: { user } } = await this.client.auth.getUser();
+    if (!user) throw new Error('请先登录');
+    const { error } = await this.client
+      .from('plan_shares')
+      .upsert(
+        { plan_id: planId, shared_with: targetUserId, shared_by: user.id },
+        { onConflict: 'plan_id,shared_with' }
+      );
+    if (error) throw new Error('分享计划失败（请确认已执行 V3 数据库升级脚本）：' + error.message);
+  }
+
+  async unsharePlan(planId, targetUserId) {
+    const { error } = await this.client
+      .from('plan_shares')
+      .delete()
+      .eq('plan_id', planId)
+      .eq('shared_with', targetUserId);
+    if (error) throw new Error('取消分享失败：' + error.message);
   }
 
   async listProjects() {

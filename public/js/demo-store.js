@@ -187,7 +187,9 @@ function createSeedData() {
     { id: 'ap_6', plan_id: 'p_4', admin_id: 'u_admin_2', decision: 'approved', updated_at: '2026-12-05T17:00:00Z' }
   ];
 
-  return { users, projects, plans, approvals, logs, comments, attachments, currentUserId: null };
+  const shares = [];
+
+  return { users, projects, plans, approvals, shares, logs, comments, attachments, currentUserId: null };
 }
 
 export class DemoStore {
@@ -284,10 +286,13 @@ export class DemoStore {
   async listPlans() {
     const state = this._read();
     const user = this._requireUser(state);
-    // 严格模拟 RLS：管理员看所有人，普通成员只看自己的
+    const shares = state.shares || [];
+    // 严格模拟 RLS：管理员看所有人，普通成员看自己的 + 管理员分享给自己的
     const visible = user.role === 'admin'
       ? state.plans
-      : state.plans.filter((p) => p.user_id === user.id);
+      : state.plans.filter(
+          (p) => p.user_id === user.id || shares.some((s) => s.plan_id === p.id && s.shared_with === user.id)
+        );
 
     return visible
       .map((p) => ({
@@ -299,9 +304,40 @@ export class DemoStore {
           .map((a) => ({
             ...a,
             admin: this._stripPassword(state.users.find((u) => u.id === a.admin_id))
+          })),
+        shares: shares
+          .filter((s) => s.plan_id === p.id)
+          .map((s) => ({
+            ...s,
+            member: this._stripPassword(state.users.find((u) => u.id === s.shared_with))
           }))
       }))
       .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  }
+
+  async sharePlan(planId, targetUserId) {
+    const state = this._read();
+    const user = this._requireUser(state);
+    if (user.role !== 'admin') throw new Error('仅管理员可分享计划');
+    state.shares = state.shares || [];
+    if (!state.shares.some((s) => s.plan_id === planId && s.shared_with === targetUserId)) {
+      state.shares.push({
+        id: uid(),
+        plan_id: planId,
+        shared_with: targetUserId,
+        shared_by: user.id,
+        created_at: new Date().toISOString()
+      });
+      this._write(state);
+    }
+  }
+
+  async unsharePlan(planId, targetUserId) {
+    const state = this._read();
+    const user = this._requireUser(state);
+    if (user.role !== 'admin') throw new Error('仅管理员可取消分享');
+    state.shares = (state.shares || []).filter((s) => !(s.plan_id === planId && s.shared_with === targetUserId));
+    this._write(state);
   }
 
   async listProjects() {
@@ -446,7 +482,8 @@ export class DemoStore {
     const user = this._requireUser(state);
     const plan = state.plans.find((p) => p.id === planId);
     if (!plan) throw new Error('实验计划不存在');
-    if (user.role !== 'admin' && plan.user_id !== user.id) throw new Error('无权查看他人计划');
+    const isShared = (state.shares || []).some((s) => s.plan_id === planId && s.shared_with === user.id);
+    if (user.role !== 'admin' && plan.user_id !== user.id && !isShared) throw new Error('无权查看他人计划');
 
     return {
       logs: state.logs
@@ -502,7 +539,8 @@ export class DemoStore {
     const user = this._requireUser(state);
     const plan = state.plans.find((p) => p.id === planId);
     if (!plan) throw new Error('实验计划不存在');
-    if (user.role !== 'admin' && plan.user_id !== user.id) throw new Error('无权批注他人计划');
+    const isShared = (state.shares || []).some((s) => s.plan_id === planId && s.shared_with === user.id);
+    if (user.role !== 'admin' && plan.user_id !== user.id && !isShared) throw new Error('无权批注他人计划');
 
     const comment = {
       id: uid(),

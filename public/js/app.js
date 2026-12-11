@@ -215,6 +215,53 @@ function populateProjectFiltersAndSelects() {
     allProjects.map((p) => `<option value="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}${p.code ? ` (${esc(p.code)})` : ''}</option>`).join('') +
     '<option value="__custom__">自定义填写项目名称...</option>';
   if (prevModal) modalSel.value = prevModal;
+
+  renderProjectSheetTabs();
+}
+
+function renderProjectSheetTabs() {
+  const bar = $('project-sheet-bar');
+  if (!bar) return;
+  const activeVal = $('filter-project').value;
+  const names = getAllProjectNames();
+  const countByName = {};
+  let unassignedCount = 0;
+  for (const p of allPlans) {
+    const k = (p.project_name || '').trim();
+    if (k) countByName[k] = (countByName[k] || 0) + 1;
+    else unassignedCount++;
+  }
+
+  let html = `
+    <button type="button" class="sheet-tab ${activeVal === '' ? 'active' : ''}" data-sheet-project="">
+      <span>📑 全部项目</span>
+      <span class="sheet-tab-count">${allPlans.length}</span>
+    </button>
+  `;
+
+  for (const n of names) {
+    html += `
+      <button type="button" class="sheet-tab ${activeVal === n ? 'active' : ''}" data-sheet-project="${esc(n)}">
+        <span>📁 ${esc(n)}</span>
+        <span class="sheet-tab-count">${countByName[n] || 0}</span>
+      </button>
+    `;
+  }
+
+  if (unassignedCount > 0) {
+    html += `
+      <button type="button" class="sheet-tab ${activeVal === '__unassigned__' ? 'active' : ''}" data-sheet-project="__unassigned__">
+        <span>未归类</span>
+        <span class="sheet-tab-count">${unassignedCount}</span>
+      </button>
+    `;
+  }
+
+  if (currentUser?.role === 'admin') {
+    html += `<button type="button" class="sheet-tab sheet-tab-add" id="btn-sheet-add-project">+ 新建项目表</button>`;
+  }
+
+  bar.innerHTML = html;
 }
 
 function getDualAdminSlots(plan) {
@@ -297,7 +344,9 @@ function renderPlanRow(p, isAdmin) {
   const st = STATUS_MAP[p.status] || STATUS_MAP.not_started;
   const rv = REVIEW_MAP[p.review_status] || REVIEW_MAP.pending;
   const ownerName = p.owner?.full_name || p.owner?.email || '-';
+  const isSharedToMe = !isAdmin && p.user_id !== currentUser.id;
   const canEdit = isAdmin || p.user_id === currentUser.id;
+  const shareCount = (p.shares || []).length;
   const slots = getDualAdminSlots(p);
   const slotHtml = slots.map((s) => {
     const icon = s.decision === 'approved' ? '✓' : s.decision === 'needs_revision' ? '✎' : '⏳';
@@ -307,8 +356,15 @@ function renderPlanRow(p, isAdmin) {
   return `
     <tr>
       <td>
-        <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">${esc(p.title)}</div>
-        <div class="plan-project-sub">📁 ${esc(p.project_name || '未归类项目')}</div>
+        <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">
+          ${esc(p.title)}
+          ${isSharedToMe ? '<span class="badge badge-shared" style="margin-left:6px;">🔗 管理员分享</span>' : ''}
+          ${isAdmin && shareCount > 0 ? `<span class="badge badge-shared" style="margin-left:6px;">🔗 已分享 ${shareCount} 人</span>` : ''}
+        </div>
+        <div class="plan-project-sub">
+          📁 ${esc(p.project_name || '未归类项目')}
+          ${isSharedToMe ? ` · 原提交人：${esc(ownerName)}` : ''}
+        </div>
       </td>
       <td>${esc(p.lead_name)}</td>
       ${isAdmin ? `<td>${esc(ownerName)}</td>` : ''}
@@ -336,9 +392,12 @@ function renderPlanRow(p, isAdmin) {
 }
 
 function renderPlans() {
+  renderProjectSheetTabs();
   const filtered = getFilteredPlans();
   const isAdmin = currentUser.role === 'admin';
-  const groupByProject = $('toggle-group-project').checked;
+  const activeSheet = $('filter-project').value;
+  // 仅在「全部项目」视图下按项目分组；切换到单个项目 Sheet 时直接平铺展示该项目的表格
+  const groupByProject = $('toggle-group-project').checked && activeSheet === '';
 
   // 更新统计卡片（基于当前筛选结果）
   $('stat-total').textContent = filtered.length;
@@ -400,16 +459,20 @@ function openPlanModal(plan = null) {
   $('plan-title').value = plan ? plan.title : '';
   $('plan-lead').value = plan ? plan.lead_name : (currentUser.full_name || '');
 
+  const activeSheet = $('filter-project').value;
+  const activeSheetProj = activeSheet && activeSheet !== '__unassigned__'
+    ? allProjects.find((pr) => pr.name === activeSheet)
+    : null;
   const matchedProj = plan
     ? allProjects.find((pr) => (plan.project_id && pr.id === plan.project_id) || (plan.project_name && pr.name === plan.project_name))
-    : (allProjects.length > 0 ? allProjects[0] : null);
+    : (activeSheetProj || (allProjects.length > 0 ? allProjects[0] : null));
 
   if (matchedProj) {
     $('plan-project-select').value = matchedProj.id;
     $('plan-project').value = matchedProj.name;
   } else {
     $('plan-project-select').value = '__custom__';
-    $('plan-project').value = plan ? plan.project_name : '';
+    $('plan-project').value = plan ? plan.project_name : (activeSheet && activeSheet !== '__unassigned__' ? activeSheet : '');
   }
   syncProjectCustomVisibility();
 
@@ -521,9 +584,11 @@ function renderDetailHeader(plan) {
     `负责人：${plan.lead_name} ｜ 所属课题：${plan.project_name || '未填写'} ｜ 起止时间：${plan.start_date} ~ ${plan.end_date}` +
     (isAdmin && plan.owner ? ` ｜ 提交人：${plan.owner.full_name || plan.owner.email}` : '');
 
+  const isSharedToMe = !isAdmin && !isOwner;
   $('detail-badges').innerHTML = `
     <span class="badge ${st.cls}">${st.label} (${plan.progress_percent}%)</span>
-    <span class="badge ${rv.cls}">审核：${rv.label}</span>
+    <span class="badge ${rv.cls}">审批：${rv.label}</span>
+    ${isSharedToMe ? '<span class="badge badge-shared">🔗 管理员分享给您（只读 + 可批注）</span>' : ''}
   `;
   $('detail-desc').textContent = plan.description || '暂无详细说明。';
 
@@ -553,9 +618,44 @@ function renderDetailHeader(plan) {
     $('review-info-text').textContent = myText;
   }
 
+  // 管理员专属：向指定成员分享计划
+  $('admin-share-bar').classList.toggle('hidden', !isAdmin);
+  if (isAdmin) {
+    renderShareSection(plan);
+  }
+
   // 仅计划本人可添加每周进展和上传附件
   $('log-form').classList.toggle('hidden', !isOwner);
   $('attachment-upload-box').classList.toggle('hidden', !isOwner);
+}
+
+function renderShareSection(plan) {
+  const shares = plan.shares || [];
+  const sharedIds = new Set(shares.map((s) => s.shared_with));
+  const candidates = allMembers.filter(
+    (m) => m.role !== 'admin' && m.is_active && m.id !== plan.user_id && !sharedIds.has(m.id)
+  );
+
+  const sel = $('share-member-select');
+  sel.innerHTML = candidates.length
+    ? '<option value="">选择要开放的成员...</option>' +
+      candidates.map((m) => `<option value="${esc(m.id)}">${esc(m.full_name || m.email)} (${esc(m.email)})</option>`).join('')
+    : '<option value="">暂无其他可分享成员</option>';
+
+  const listEl = $('share-members-list');
+  if (shares.length === 0) {
+    listEl.innerHTML = '<span class="share-hint">当前尚未分享给其他成员（仅原提交人与两位管理员可见）。</span>';
+  } else {
+    listEl.innerHTML = shares.map((s) => {
+      const name = s.member?.full_name || s.member?.email || '成员';
+      return `
+        <span class="share-chip">
+          <span>👤 ${esc(name)}</span>
+          <button type="button" data-unshare-user="${esc(s.shared_with)}" title="取消分享">✕</button>
+        </span>
+      `;
+    }).join('');
+  }
 }
 
 function switchDetailTab(tab) {
@@ -886,6 +986,52 @@ function bindEvents() {
     $('filter-date-from').value = '';
     $('filter-date-to').value = '';
     renderPlans();
+  });
+
+  // Excel 风格项目分页标签栏点击事件
+  $('project-sheet-bar').addEventListener('click', (e) => {
+    const addBtn = e.target.closest('#btn-sheet-add-project');
+    if (addBtn) {
+      switchNav('projects');
+      setTimeout(() => $('new-project-name')?.focus(), 50);
+      return;
+    }
+    const tabBtn = e.target.closest('[data-sheet-project]');
+    if (!tabBtn) return;
+    $('filter-project').value = tabBtn.dataset.sheetProject;
+    renderPlans();
+  });
+
+  // 管理员：分享 / 取消分享计划给指定成员
+  $('btn-add-share').addEventListener('click', async () => {
+    const targetUserId = $('share-member-select').value;
+    if (!activePlanId || !targetUserId) {
+      toast('请先选择一位要分享的成员', 'error');
+      return;
+    }
+    try {
+      await store.sharePlan(activePlanId, targetUserId);
+      toast('已向该成员开放本条实验计划', 'success');
+      await refreshAllData();
+      const updated = allPlans.find((p) => p.id === activePlanId);
+      if (updated) renderDetailHeader(updated);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  $('share-members-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-unshare-user]');
+    if (!btn || !activePlanId) return;
+    try {
+      await store.unsharePlan(activePlanId, btn.dataset.unshareUser);
+      toast('已取消对该成员的分享', 'success');
+      await refreshAllData();
+      const updated = allPlans.find((p) => p.id === activePlanId);
+      if (updated) renderDetailHeader(updated);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   });
 
   // 管理员：创建 / 删除项目

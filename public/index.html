@@ -188,8 +188,11 @@
           <button id="btn-clear-filters" class="btn btn-sm btn-ghost">清空筛选</button>
         </div>
 
+        <!-- 类似 Excel Sheets 的项目分页标签栏 -->
+        <div id="project-sheet-bar" class="sheet-tabs-bar no-print" role="tablist" aria-label="项目工作表切换"></div>
+
         <!-- 计划表格 -->
-        <div class="card table-card">
+        <div class="card table-card sheet-connected">
           <div class="table-responsive">
             <table class="data-table">
               <thead>
@@ -397,6 +400,23 @@
             <button type="button" class="btn btn-sm btn-danger-outline" data-review-action="needs_revision">✎ 我认为需修改</button>
             <button type="button" class="btn btn-sm btn-outline" data-review-action="withdraw">撤回我的决定</button>
           </div>
+        </div>
+
+        <!-- 管理员专属：向指定成员分享/开放本条计划 -->
+        <div id="admin-share-bar" class="admin-share-bar hidden">
+          <div class="share-bar-top">
+            <div>
+              <strong>🔗 分享开放给指定成员</strong>
+              <span class="share-hint">（被分享成员可查看本条计划、进展与附件，并参与批注，不可修改原计划）</span>
+            </div>
+            <div class="share-add-row">
+              <select id="share-member-select" class="filter-input" aria-label="选择要分享的成员">
+                <option value="">选择成员...</option>
+              </select>
+              <button type="button" id="btn-add-share" class="btn btn-sm btn-primary">+ 开放权限</button>
+            </div>
+          </div>
+          <div id="share-members-list" class="share-chips"></div>
         </div>
 
         <!-- 详情内部分页 -->
