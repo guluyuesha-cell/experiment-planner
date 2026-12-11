@@ -81,6 +81,10 @@ drop policy if exists "plan_shares_insert_admin" on public.plan_shares;
 create policy "plan_shares_insert_admin" on public.plan_shares
   for insert with check (public.is_admin());
 
+drop policy if exists "plan_shares_update_admin" on public.plan_shares;
+create policy "plan_shares_update_admin" on public.plan_shares
+  for update using (public.is_admin()) with check (public.is_admin());
+
 drop policy if exists "plan_shares_delete_admin" on public.plan_shares;
 create policy "plan_shares_delete_admin" on public.plan_shares
   for delete using (public.is_admin());
@@ -182,7 +186,7 @@ create policy "storage_experiment_files_select" on storage.objects
   );
 
 -- 5. 授予 authenticated 角色权限
-grant select, insert, delete on public.plan_shares to authenticated;
+grant select, insert, update, delete on public.plan_shares to authenticated;
 grant execute on function public.is_plan_shared_with_me(uuid) to authenticated;
 grant execute on function public.can_view_profile(uuid) to authenticated;
 grant execute on function public.can_read_shared_attachment(text) to authenticated;

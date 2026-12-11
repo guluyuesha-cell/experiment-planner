@@ -190,14 +190,24 @@ function switchNav(tab) {
 // ===== 项目筛选与下拉 =====
 function getAllProjectNames() {
   const set = new Set();
-  for (const p of allProjects) {
-    if (p.name) set.add(p.name);
+  const isAdmin = currentUser?.role === 'admin';
+  // 管理员可看到所有已建项目；普通成员仅能看到自己有权限访问的计划所对应的项目名称
+  if (isAdmin) {
+    for (const p of allProjects) {
+      if (p.name) set.add(p.name);
+    }
   }
   for (const plan of allPlans) {
     const name = (plan.project_name || '').trim();
     if (name) set.add(name);
   }
   return Array.from(set);
+}
+
+function getVisibleProjectsForSelect() {
+  if (currentUser?.role === 'admin') return allProjects;
+  const allowedNames = new Set(getAllProjectNames());
+  return allProjects.filter((p) => allowedNames.has(p.name));
 }
 
 function populateProjectFiltersAndSelects() {
@@ -209,10 +219,11 @@ function populateProjectFiltersAndSelects() {
     '<option value="__unassigned__">未归类项目</option>';
   filterSel.value = prevFilter;
 
+  const visibleProjects = getVisibleProjectsForSelect();
   const modalSel = $('plan-project-select');
   const prevModal = modalSel.value;
   modalSel.innerHTML =
-    allProjects.map((p) => `<option value="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}${p.code ? ` (${esc(p.code)})` : ''}</option>`).join('') +
+    visibleProjects.map((p) => `<option value="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}${p.code ? ` (${esc(p.code)})` : ''}</option>`).join('') +
     '<option value="__custom__">自定义填写项目名称...</option>';
   if (prevModal) modalSel.value = prevModal;
 
@@ -355,6 +366,15 @@ function renderPlanRow(p, isAdmin) {
   }).join('');
 
   const comments = [...(p.comments || [])].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const latestComment = comments[0] || null;
+  const latestFromAdmin = latestComment?.author?.role === 'admin';
+  const titleCommentBadge = comments.length > 0
+    ? `<span class="plan-comment-alert ${latestFromAdmin ? 'admin-alert' : ''}" data-action="comments" data-id="${esc(p.id)}" title="点击查看全部批注与点评">💬 ${latestFromAdmin ? '管理员批注' : '批注'} (${comments.length})</span>`
+    : '';
+  const titleInlineComment = latestComment
+    ? `<div class="plan-inline-comment ${latestFromAdmin ? 'admin-comment' : ''}" data-action="comments" data-id="${esc(p.id)}" title="点击查看并回复批注"><strong>${esc(latestComment.author?.full_name || latestComment.author?.email || '用户')}：</strong>${esc(latestComment.content)}</div>`
+    : '';
+
   let commentsHtml = '<span class="comment-preview-empty">暂无批注</span>';
   if (comments.length > 0) {
     const latestTwo = comments.slice(0, 2);
@@ -370,11 +390,15 @@ function renderPlanRow(p, isAdmin) {
   return `
     <tr>
       <td>
-        <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">
-          ${esc(p.title)}
-          ${isSharedToMe ? '<span class="badge badge-shared" style="margin-left:6px;">🔗 管理员分享</span>' : ''}
-          ${isAdmin && shareCount > 0 ? `<span class="badge badge-shared" style="margin-left:6px;">🔗 已分享 ${shareCount} 人</span>` : ''}
+        <div class="plan-title-head">
+          <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">
+            ${esc(p.title)}
+            ${isSharedToMe ? '<span class="badge badge-shared" style="margin-left:6px;">🔗 管理员分享</span>' : ''}
+            ${isAdmin && shareCount > 0 ? `<span class="badge badge-shared" style="margin-left:6px;">🔗 已分享 ${shareCount} 人</span>` : ''}
+          </div>
+          ${titleCommentBadge}
         </div>
+        ${titleInlineComment}
         <div class="plan-project-sub">
           📁 ${esc(p.project_name || '未归类项目')}
           ${isSharedToMe ? ` · 原提交人：${esc(ownerName)}` : ''}
@@ -481,13 +505,14 @@ function openPlanModal(plan = null) {
   $('plan-title').value = plan ? plan.title : '';
   $('plan-lead').value = plan ? plan.lead_name : (currentUser.full_name || '');
 
+  const visibleProjects = getVisibleProjectsForSelect();
   const activeSheet = $('filter-project').value;
   const activeSheetProj = activeSheet && activeSheet !== '__unassigned__'
-    ? allProjects.find((pr) => pr.name === activeSheet)
+    ? visibleProjects.find((pr) => pr.name === activeSheet)
     : null;
   const matchedProj = plan
-    ? allProjects.find((pr) => (plan.project_id && pr.id === plan.project_id) || (plan.project_name && pr.name === plan.project_name))
-    : (activeSheetProj || (allProjects.length > 0 ? allProjects[0] : null));
+    ? visibleProjects.find((pr) => (plan.project_id && pr.id === plan.project_id) || (plan.project_name && pr.name === plan.project_name))
+    : (activeSheetProj || (visibleProjects.length > 0 ? visibleProjects[0] : null));
 
   if (matchedProj) {
     $('plan-project-select').value = matchedProj.id;

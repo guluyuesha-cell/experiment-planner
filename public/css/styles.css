@@ -862,6 +862,63 @@ input[type="range"] {
 }
 .plan-title-cell:hover { color: var(--primary); }
 
+.plan-title-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-comment-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+  flex-shrink: 0;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.plan-comment-alert:hover {
+  background: #fde68a;
+  transform: translateY(-1px);
+}
+
+.plan-comment-alert.admin-alert {
+  background: #fff1f2;
+  color: #be123c;
+  border-color: #fda4af;
+}
+
+.plan-comment-alert.admin-alert:hover {
+  background: #ffe4e6;
+}
+
+.plan-inline-comment {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: #fffbeb;
+  border-left: 3px solid #f59e0b;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: #78350f;
+  cursor: pointer;
+}
+
+.plan-inline-comment.admin-comment {
+  background: #fff1f2;
+  border-left-color: #e11d48;
+  color: #881337;
+}
+
 .plan-project-sub {
   font-size: 12px;
   color: var(--text-muted);
