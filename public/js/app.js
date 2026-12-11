@@ -1,0 +1,897 @@
+import { initStore } from './store.js';
+
+// ===== 状态与常量 =====
+let store = null;
+let currentUser = null;
+let allPlans = [];
+let allMembers = [];
+let activePlanId = null;
+let activeDetails = { logs: [], comments: [], attachments: [] };
+
+const STATUS_MAP = {
+  not_started: { label: '未开始', cls: 'badge-not-started' },
+  in_progress: { label: '进行中', cls: 'badge-in-progress' },
+  completed: { label: '已完成', cls: 'badge-completed' }
+};
+
+const REVIEW_MAP = {
+  pending: { label: '待审核', cls: 'badge-pending' },
+  approved: { label: '已通过', cls: 'badge-approved' },
+  needs_revision: { label: '需修改', cls: 'badge-needs-revision' }
+};
+
+// ===== 工具函数 =====
+const $ = (id) => document.getElementById(id);
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toast(message, type = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  $('toast-container').appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function todayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function currentWeekLabel() {
+  const now = new Date();
+  const startOfYear = new Date(now.getFullYear(), 0, 1);
+  const diffDays = Math.floor((now - startOfYear) / 86400000);
+  const weekNum = Math.ceil((diffDays + startOfYear.getDay() + 1) / 7);
+  return `${now.getFullYear()}年第${weekNum}周`;
+}
+
+function openModal(id) {
+  $(id).classList.remove('hidden');
+}
+
+function closeModal(id) {
+  $(id).classList.add('hidden');
+}
+
+// ===== 初始化 =====
+async function boot() {
+  store = await initStore();
+
+  if (store.mode === 'demo') {
+    $('demo-banner').classList.remove('hidden');
+    $('demo-quick-login').classList.remove('hidden');
+    $('mode-pill').textContent = '本地演示模式';
+  } else {
+    $('mode-pill').textContent = '云端 Supabase';
+    $('mode-pill').classList.add('cloud');
+  }
+
+  bindEvents();
+
+  try {
+    currentUser = await store.getSessionUser();
+  } catch (err) {
+    toast(err.message, 'error');
+    currentUser = null;
+  }
+
+  if (currentUser) {
+    await enterApp();
+  } else {
+    showAuthView();
+  }
+}
+
+function showAuthView() {
+  $('app-view').classList.add('hidden');
+  $('auth-view').classList.remove('hidden');
+}
+
+async function enterApp() {
+  $('auth-view').classList.add('hidden');
+  $('app-view').classList.remove('hidden');
+
+  const isAdmin = currentUser.role === 'admin';
+  $('current-user-name').textContent = currentUser.full_name || currentUser.email;
+  const roleBadge = $('current-user-role');
+  roleBadge.textContent = isAdmin ? '管理员' : '团队成员';
+  roleBadge.className = `badge ${isAdmin ? 'badge-admin' : 'badge-member'}`;
+
+  // 管理员与普通成员界面区分
+  $('nav-plans').textContent = isAdmin ? '全员实验总览' : '我的实验计划';
+  $('nav-members').classList.toggle('hidden', !isAdmin);
+  $('plans-page-title').textContent = isAdmin ? '全员实验计划总览' : '我的实验计划';
+  $('plans-page-desc').textContent = isAdmin
+    ? '管理员视角：您可以查看、筛选、审核与导出团队全部成员的实验计划。'
+    : '个人视角：您仅可查看和管理自己填写的实验计划，管理员可进行查阅与批注。';
+  $('filter-member').classList.toggle('hidden', !isAdmin);
+  $('th-owner').classList.toggle('hidden', !isAdmin);
+
+  switchNav('plans');
+  await refreshAllData();
+}
+
+async function refreshAllData() {
+  try {
+    allPlans = await store.listPlans();
+    if (currentUser.role === 'admin') {
+      allMembers = await store.listMembers();
+      populateMemberFilter();
+      renderMembersTable();
+    }
+    renderPlans();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+// ===== 导航切换 =====
+function switchNav(tab) {
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.nav === tab);
+  });
+  $('page-plans').classList.toggle('hidden', tab !== 'plans');
+  $('page-members').classList.toggle('hidden', tab !== 'members');
+  if (tab === 'members' && currentUser?.role === 'admin') {
+    $('admin-api-warning').classList.toggle('hidden', store.adminActionsEnabled);
+    renderMembersTable();
+  }
+}
+
+// ===== 筛选与渲染实验计划 =====
+function populateMemberFilter() {
+  const select = $('filter-member');
+  const prev = select.value;
+  select.innerHTML = '<option value="">全部成员</option>' +
+    allMembers.map((m) => `<option value="${esc(m.id)}">${esc(m.full_name || m.email)} (${m.role === 'admin' ? '管理员' : '成员'})</option>`).join('');
+  select.value = prev;
+}
+
+function getFilteredPlans() {
+  const q = $('filter-search').value.trim().toLowerCase();
+  const memberId = $('filter-member').value;
+  const status = $('filter-status').value;
+  const review = $('filter-review').value;
+  const dateFrom = $('filter-date-from').value;
+  const dateTo = $('filter-date-to').value;
+
+  return allPlans.filter((p) => {
+    if (q) {
+      const hay = `${p.title} ${p.project_name} ${p.lead_name} ${p.description} ${p.owner?.full_name || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (memberId && p.user_id !== memberId) return false;
+    if (status && p.status !== status) return false;
+    if (review && p.review_status !== review) return false;
+    if (dateFrom && p.end_date < dateFrom) return false;
+    if (dateTo && p.start_date > dateTo) return false;
+    return true;
+  });
+}
+
+function renderPlans() {
+  const filtered = getFilteredPlans();
+  const isAdmin = currentUser.role === 'admin';
+
+  // 更新统计卡片（基于当前筛选结果）
+  $('stat-total').textContent = filtered.length;
+  $('stat-in-progress').textContent = filtered.filter((p) => p.status === 'in_progress').length;
+  $('stat-completed').textContent = filtered.filter((p) => p.status === 'completed').length;
+  $('stat-pending').textContent = filtered.filter((p) => p.review_status === 'pending' || p.review_status === 'needs_revision').length;
+
+  const tbody = $('plans-tbody');
+  const emptyEl = $('plans-empty');
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = '';
+    emptyEl.classList.remove('hidden');
+    return;
+  }
+
+  emptyEl.classList.add('hidden');
+  tbody.innerHTML = filtered.map((p) => {
+    const st = STATUS_MAP[p.status] || STATUS_MAP.not_started;
+    const rv = REVIEW_MAP[p.review_status] || REVIEW_MAP.pending;
+    const ownerName = p.owner?.full_name || p.owner?.email || '-';
+    const canEdit = isAdmin || p.user_id === currentUser.id;
+
+    return `
+      <tr>
+        <td>
+          <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">${esc(p.title)}</div>
+          <div class="plan-project-sub">${esc(p.project_name || '未填写所属课题')}</div>
+        </td>
+        <td>${esc(p.lead_name)}</td>
+        ${isAdmin ? `<td>${esc(ownerName)}</td>` : ''}
+        <td style="white-space:nowrap;">${esc(p.start_date)} ~ ${esc(p.end_date)}</td>
+        <td>
+          <span class="badge ${st.cls}">${st.label}</span>
+          <div class="progress-wrap">
+            <div class="progress-bar"><div class="progress-fill" style="width:${Number(p.progress_percent || 0)}%"></div></div>
+            <span class="progress-text">${Number(p.progress_percent || 0)}%</span>
+          </div>
+        </td>
+        <td><span class="badge ${rv.cls}">${rv.label}</span></td>
+        <td class="no-print text-right">
+          <div class="row-actions">
+            <button class="btn btn-xs btn-outline" data-action="detail" data-id="${esc(p.id)}">详情</button>
+            ${canEdit ? `<button class="btn btn-xs btn-outline" data-action="edit" data-id="${esc(p.id)}">编辑</button>` : ''}
+            ${canEdit ? `<button class="btn btn-xs btn-danger-outline" data-action="delete" data-id="${esc(p.id)}">删除</button>` : ''}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// ===== 新建 / 编辑实验计划 =====
+function openPlanModal(plan = null) {
+  $('plan-id').value = plan ? plan.id : '';
+  $('plan-modal-title').textContent = plan ? '编辑实验计划' : '新建实验计划';
+  $('plan-title').value = plan ? plan.title : '';
+  $('plan-lead').value = plan ? plan.lead_name : (currentUser.full_name || '');
+  $('plan-project').value = plan ? plan.project_name : '';
+  $('plan-start').value = plan ? plan.start_date : todayStr();
+  $('plan-end').value = plan ? plan.end_date : todayStr();
+  $('plan-status').value = plan ? plan.status : 'not_started';
+  $('plan-progress').value = plan ? plan.progress_percent : 0;
+  $('plan-progress-val').textContent = `${plan ? plan.progress_percent : 0}%`;
+  $('plan-desc').value = plan ? plan.description : '';
+
+  const showResubmit = Boolean(plan && plan.review_status === 'needs_revision' && currentUser.role !== 'admin');
+  $('resubmit-checkbox-wrap').classList.toggle('hidden', !showResubmit);
+  $('plan-resubmit').checked = true;
+
+  openModal('plan-modal');
+}
+
+async function handlePlanSubmit(e) {
+  e.preventDefault();
+  const id = $('plan-id').value;
+  const start = $('plan-start').value;
+  const end = $('plan-end').value;
+  if (end < start) {
+    toast('结束日期不能早于开始日期', 'error');
+    return;
+  }
+
+  const payload = {
+    title: $('plan-title').value.trim(),
+    lead_name: $('plan-lead').value.trim(),
+    project_name: $('plan-project').value.trim(),
+    start_date: start,
+    end_date: end,
+    status: $('plan-status').value,
+    progress_percent: Number($('plan-progress').value),
+    description: $('plan-desc').value.trim(),
+    resetReviewToPending: !$('resubmit-checkbox-wrap').classList.contains('hidden') && $('plan-resubmit').checked
+  };
+
+  try {
+    if (id) {
+      await store.updatePlan(id, payload);
+      toast('实验计划已更新', 'success');
+    } else {
+      await store.createPlan(payload);
+      toast('实验计划已创建', 'success');
+    }
+    closeModal('plan-modal');
+    await refreshAllData();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function handleDeletePlan(planId) {
+  const plan = allPlans.find((p) => p.id === planId);
+  if (!plan) return;
+  if (!confirm(`确定要删除实验计划「${plan.title}」吗？关联的进展记录、批注与附件将一并删除。`)) return;
+  try {
+    await store.deletePlan(planId);
+    toast('已删除实验计划', 'success');
+    await refreshAllData();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+// ===== 实验详情（进展 / 附件 / 审核与批注） =====
+async function openDetailModal(planId, defaultTab = 'logs') {
+  activePlanId = planId;
+  const plan = allPlans.find((p) => p.id === planId);
+  if (!plan) return;
+
+  renderDetailHeader(plan);
+  switchDetailTab(defaultTab);
+  openModal('detail-modal');
+
+  // 预设每周进展默认值
+  $('log-week').value = currentWeekLabel();
+  $('log-date').value = todayStr();
+
+  await refreshPlanDetails();
+}
+
+function renderDetailHeader(plan) {
+  const isAdmin = currentUser.role === 'admin';
+  const isOwner = plan.user_id === currentUser.id;
+  const st = STATUS_MAP[plan.status] || STATUS_MAP.not_started;
+  const rv = REVIEW_MAP[plan.review_status] || REVIEW_MAP.pending;
+
+  $('detail-title').textContent = plan.title;
+  $('detail-meta').textContent =
+    `负责人：${plan.lead_name} ｜ 所属课题：${plan.project_name || '未填写'} ｜ 起止时间：${plan.start_date} ~ ${plan.end_date}` +
+    (isAdmin && plan.owner ? ` ｜ 提交人：${plan.owner.full_name || plan.owner.email}` : '');
+
+  $('detail-badges').innerHTML = `
+    <span class="badge ${st.cls}">${st.label} (${plan.progress_percent}%)</span>
+    <span class="badge ${rv.cls}">审核：${rv.label}</span>
+  `;
+  $('detail-desc').textContent = plan.description || '暂无详细说明。';
+
+  // 管理员审核栏
+  $('admin-review-bar').classList.toggle('hidden', !isAdmin);
+  if (isAdmin) {
+    const reviewerText = plan.reviewer
+      ? `最近由 ${plan.reviewer.full_name || plan.reviewer.email} 于 ${formatDateTime(plan.reviewed_at)} 审核`
+      : '尚未审核';
+    $('review-info-text').textContent = reviewerText;
+  }
+
+  // 仅计划本人可添加每周进展和上传附件
+  $('log-form').classList.toggle('hidden', !isOwner);
+  $('attachment-upload-box').classList.toggle('hidden', !isOwner);
+}
+
+function switchDetailTab(tab) {
+  document.querySelectorAll('.detail-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.detailTab === tab);
+  });
+  $('panel-logs').classList.toggle('hidden', tab !== 'logs');
+  $('panel-attachments').classList.toggle('hidden', tab !== 'attachments');
+  $('panel-comments').classList.toggle('hidden', tab !== 'comments');
+}
+
+async function refreshPlanDetails() {
+  if (!activePlanId) return;
+  try {
+    activeDetails = await store.getPlanDetails(activePlanId);
+    renderLogsList();
+    renderAttachmentsList();
+    renderCommentsList();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function renderLogsList() {
+  const logs = activeDetails.logs || [];
+  $('count-logs').textContent = logs.length;
+  const el = $('logs-list');
+  if (logs.length === 0) {
+    el.innerHTML = '<div class="muted-empty">暂无每周进展记录</div>';
+    return;
+  }
+  const isAdmin = currentUser.role === 'admin';
+  el.innerHTML = logs.map((l) => {
+    const canDel = isAdmin || l.user_id === currentUser.id;
+    return `
+      <div class="timeline-item">
+        <div class="timeline-head">
+          <div>
+            <span class="timeline-week">${esc(l.week_label)}</span>
+            <span class="timeline-date"> · ${esc(l.log_date)}</span>
+          </div>
+          ${canDel ? `<button class="btn btn-xs btn-ghost" data-del-log="${esc(l.id)}">删除</button>` : ''}
+        </div>
+        <p class="timeline-content">${esc(l.content)}</p>
+        ${l.next_step ? `<p class="timeline-next"><strong>下周计划/问题：</strong>${esc(l.next_step)}</p>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+function renderAttachmentsList() {
+  const list = activeDetails.attachments || [];
+  $('count-attachments').textContent = list.length;
+  const el = $('attachments-list');
+  if (list.length === 0) {
+    el.innerHTML = '<div class="muted-empty">暂无实验附件</div>';
+    return;
+  }
+  const isAdmin = currentUser.role === 'admin';
+  el.innerHTML = list.map((a) => {
+    const canDel = isAdmin || a.user_id === currentUser.id;
+    return `
+      <div class="attachment-item">
+        <div class="attachment-info">
+          <div class="attachment-name">📄 ${esc(a.file_name)}</div>
+          <div class="attachment-meta">${formatBytes(a.file_size)} · 上传于 ${formatDateTime(a.created_at)}</div>
+        </div>
+        <div class="row-actions">
+          <button class="btn btn-xs btn-outline" data-dl-att="${esc(a.id)}">下载</button>
+          ${canDel ? `<button class="btn btn-xs btn-danger-outline" data-del-att="${esc(a.id)}">删除</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderCommentsList() {
+  const list = activeDetails.comments || [];
+  $('count-comments').textContent = list.length;
+  const el = $('comments-list');
+  if (list.length === 0) {
+    el.innerHTML = '<div class="muted-empty">暂无批注或点评</div>';
+    return;
+  }
+  const isAdmin = currentUser.role === 'admin';
+  el.innerHTML = list.map((c) => {
+    const fromAdmin = c.author?.role === 'admin';
+    const canDel = isAdmin || c.author_id === currentUser.id;
+    return `
+      <div class="comment-item ${fromAdmin ? 'from-admin' : ''}">
+        <div class="comment-head">
+          <div class="comment-author">
+            <span>${esc(c.author?.full_name || c.author?.email || '未知用户')}</span>
+            <span class="badge ${fromAdmin ? 'badge-admin' : 'badge-member'}">${fromAdmin ? '管理员' : '成员'}</span>
+          </div>
+          <div>
+            <span class="timeline-date">${formatDateTime(c.created_at)}</span>
+            ${canDel ? `<button class="btn btn-xs btn-ghost" data-del-comment="${esc(c.id)}">删除</button>` : ''}
+          </div>
+        </div>
+        <div class="comment-body">${esc(c.content)}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+// ===== 导出 Excel / CSV =====
+function buildExportRows() {
+  return getFilteredPlans().map((p) => ({
+    实验名称: p.title,
+    所属课题: p.project_name || '',
+    负责人: p.lead_name,
+    提交成员: p.owner?.full_name || p.owner?.email || '',
+    开始日期: p.start_date,
+    结束日期: p.end_date,
+    执行状态: (STATUS_MAP[p.status] || {}).label || p.status,
+    完成进度: `${p.progress_percent}%`,
+    审核状态: (REVIEW_MAP[p.review_status] || {}).label || p.review_status,
+    实验内容与备注: p.description || '',
+    最近更新时间: formatDateTime(p.updated_at)
+  }));
+}
+
+function exportCSV() {
+  const rows = buildExportRows();
+  if (rows.length === 0) return toast('当前没有可导出的实验计划', 'error');
+  const headers = Object.keys(rows[0]);
+  const csvLines = [
+    headers.join(','),
+    ...rows.map((r) => headers.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
+  ];
+  const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  triggerDownload(blob, `实验计划汇总_${todayStr()}.csv`);
+  toast('已导出 CSV 文件', 'success');
+}
+
+function exportExcel() {
+  const rows = buildExportRows();
+  if (rows.length === 0) return toast('当前没有可导出的实验计划', 'error');
+  if (window.XLSX) {
+    const ws = window.XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 28 }, { wch: 22 }, { wch: 12 }, { wch: 14 },
+      { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 },
+      { wch: 10 }, { wch: 36 }, { wch: 18 }
+    ];
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, ws, '实验计划');
+    window.XLSX.writeFile(wb, `实验计划汇总_${todayStr()}.xlsx`);
+    toast('已导出 Excel (.xlsx) 文件', 'success');
+  } else {
+    exportCSV();
+  }
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ===== 管理员：成员账号管理 =====
+function renderMembersTable() {
+  const tbody = $('members-tbody');
+  if (!tbody) return;
+  const planCountByUser = {};
+  for (const p of allPlans) {
+    planCountByUser[p.user_id] = (planCountByUser[p.user_id] || 0) + 1;
+  }
+
+  tbody.innerHTML = allMembers.map((m) => {
+    const isSelf = m.id === currentUser.id;
+    const isAdmin = m.role === 'admin';
+    return `
+      <tr>
+        <td><strong>${esc(m.full_name || '-')}</strong> ${isSelf ? '<span class="badge badge-member">当前账号</span>' : ''}</td>
+        <td>${esc(m.email)}</td>
+        <td><span class="badge ${isAdmin ? 'badge-admin' : 'badge-member'}">${isAdmin ? '管理员' : '普通成员'}</span></td>
+        <td><span class="badge ${m.is_active ? 'badge-completed' : 'badge-disabled'}">${m.is_active ? '正常' : '已禁用'}</span></td>
+        <td>${planCountByUser[m.id] || 0} 条</td>
+        <td>${formatDateTime(m.created_at)}</td>
+        <td class="text-right">
+          <div class="row-actions">
+            <button class="btn btn-xs btn-outline" data-member-reset="${esc(m.id)}">重置密码</button>
+            ${!isSelf
+              ? `<button class="btn btn-xs ${m.is_active ? 'btn-danger-outline' : 'btn-success'}" data-member-toggle="${esc(m.id)}" data-next-active="${m.is_active ? 'false' : 'true'}">${m.is_active ? '禁用账号' : '恢复启用'}</button>`
+              : ''}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// ===== 事件绑定 =====
+function bindEvents() {
+  // 登录 / 注册 Tab
+  document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.authTab;
+      document.querySelectorAll('[data-auth-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+      $('login-form').classList.toggle('hidden', tab !== 'login');
+      $('register-form').classList.toggle('hidden', tab !== 'register');
+    });
+  });
+
+  // 登录表单
+  $('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      currentUser = await store.signIn($('login-email').value, $('login-password').value);
+      toast(`欢迎回来，${currentUser.full_name || currentUser.email}`, 'success');
+      await enterApp();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 注册表单
+  $('register-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await store.signUp(
+        $('reg-email').value,
+        $('reg-password').value,
+        $('reg-name').value
+      );
+      if (res.needsEmailConfirm) {
+        toast(res.message, 'success');
+        $('tab-login').click();
+      } else {
+        currentUser = res.user;
+        toast('注册成功，已自动登录', 'success');
+        await enterApp();
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 演示账号一键登录
+  document.querySelectorAll('[data-demo-email]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        currentUser = await store.signIn(btn.dataset.demoEmail, 'password123');
+        toast(`已切换至：${currentUser.full_name}`, 'success');
+        await enterApp();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  });
+
+  // 重置演示数据
+  $('btn-reset-demo').addEventListener('click', async () => {
+    if (!confirm('确定要重置本地演示数据并退出当前演示账号吗？')) return;
+    store.resetDemoData();
+    currentUser = null;
+    showAuthView();
+    toast('演示数据已恢复初始状态', 'success');
+  });
+
+  // 退出登录
+  $('btn-logout').addEventListener('click', async () => {
+    await store.signOut();
+    currentUser = null;
+    allPlans = [];
+    allMembers = [];
+    showAuthView();
+    toast('已退出登录');
+  });
+
+  // 主导航
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchNav(btn.dataset.nav));
+  });
+
+  // 筛选器
+  ['filter-search', 'filter-member', 'filter-status', 'filter-review', 'filter-date-from', 'filter-date-to']
+    .forEach((id) => $(id).addEventListener('input', renderPlans));
+
+  $('btn-clear-filters').addEventListener('click', () => {
+    $('filter-search').value = '';
+    $('filter-member').value = '';
+    $('filter-status').value = '';
+    $('filter-review').value = '';
+    $('filter-date-from').value = '';
+    $('filter-date-to').value = '';
+    renderPlans();
+  });
+
+  // 导出与打印
+  $('btn-export-xlsx').addEventListener('click', exportExcel);
+  $('btn-export-csv').addEventListener('click', exportCSV);
+  $('btn-print').addEventListener('click', () => window.print());
+
+  // 新建计划
+  $('btn-new-plan').addEventListener('click', () => openPlanModal(null));
+  $('btn-empty-new').addEventListener('click', () => openPlanModal(null));
+
+  // 进度滑块与状态联动
+  $('plan-progress').addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    $('plan-progress-val').textContent = `${val}%`;
+    if (val === 100) $('plan-status').value = 'completed';
+    else if (val > 0 && $('plan-status').value === 'not_started') $('plan-status').value = 'in_progress';
+  });
+  $('plan-status').addEventListener('change', (e) => {
+    if (e.target.value === 'completed') {
+      $('plan-progress').value = 100;
+      $('plan-progress-val').textContent = '100%';
+    } else if (e.target.value === 'not_started') {
+      $('plan-progress').value = 0;
+      $('plan-progress-val').textContent = '0%';
+    }
+  });
+
+  $('plan-form').addEventListener('submit', handlePlanSubmit);
+
+  // 计划表格操作委托
+  $('plans-tbody').addEventListener('click', (e) => {
+    const target = e.target.closest('[data-action]');
+    if (!target) return;
+    const { action, id } = target.dataset;
+    if (action === 'detail') openDetailModal(id);
+    else if (action === 'edit') openPlanModal(allPlans.find((p) => p.id === id));
+    else if (action === 'delete') handleDeletePlan(id);
+  });
+
+  // 详情弹窗内 Tab
+  document.querySelectorAll('.detail-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchDetailTab(btn.dataset.detailTab));
+  });
+
+  // 管理员审核按钮
+  document.querySelectorAll('[data-review-action]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!activePlanId) return;
+      try {
+        await store.reviewPlan(activePlanId, btn.dataset.reviewAction);
+        toast('审核状态已更新', 'success');
+        await refreshAllData();
+        const updated = allPlans.find((p) => p.id === activePlanId);
+        if (updated) renderDetailHeader(updated);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  });
+
+  // 添加每周进展
+  $('log-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activePlanId) return;
+    try {
+      await store.addProgressLog(activePlanId, {
+        week_label: $('log-week').value.trim(),
+        log_date: $('log-date').value,
+        content: $('log-content').value.trim(),
+        next_step: $('log-next').value.trim()
+      });
+      $('log-content').value = '';
+      $('log-next').value = '';
+      toast('已添加每周进展记录', 'success');
+      await refreshPlanDetails();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 删除每周进展
+  $('logs-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-del-log]');
+    if (!btn) return;
+    if (!confirm('确定删除这条进展记录吗？')) return;
+    try {
+      await store.deleteProgressLog(btn.dataset.delLog);
+      toast('已删除进展记录', 'success');
+      await refreshPlanDetails();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 上传附件
+  $('attachment-file-input').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length || !activePlanId) return;
+    for (const file of files) {
+      try {
+        await store.uploadAttachment(activePlanId, file);
+        toast(`已上传：${file.name}`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+    e.target.value = '';
+    await refreshPlanDetails();
+  });
+
+  // 下载 / 删除附件
+  $('attachments-list').addEventListener('click', async (e) => {
+    const dlBtn = e.target.closest('[data-dl-att]');
+    if (dlBtn) {
+      const att = activeDetails.attachments.find((a) => a.id === dlBtn.dataset.dlAtt);
+      if (!att) return;
+      try {
+        const url = await store.getAttachmentDownloadUrl(att);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = att.file_name;
+        a.target = '_blank';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-del-att]');
+    if (delBtn) {
+      const att = activeDetails.attachments.find((a) => a.id === delBtn.dataset.delAtt);
+      if (!att || !confirm(`确定删除附件「${att.file_name}」吗？`)) return;
+      try {
+        await store.deleteAttachment(att);
+        toast('已删除附件', 'success');
+        await refreshPlanDetails();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+  });
+
+  // 发布批注
+  $('comment-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const content = $('comment-input').value.trim();
+    if (!content || !activePlanId) return;
+    try {
+      await store.addComment(activePlanId, content);
+      $('comment-input').value = '';
+      toast('批注已发送', 'success');
+      await refreshPlanDetails();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 删除批注
+  $('comments-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-del-comment]');
+    if (!btn) return;
+    if (!confirm('确定删除这条批注吗？')) return;
+    try {
+      await store.deleteComment(btn.dataset.delComment);
+      toast('已删除批注', 'success');
+      await refreshPlanDetails();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 管理员：成员列表操作
+  $('members-tbody').addEventListener('click', async (e) => {
+    const resetBtn = e.target.closest('[data-member-reset]');
+    if (resetBtn) {
+      const m = allMembers.find((u) => u.id === resetBtn.dataset.memberReset);
+      if (!m) return;
+      $('reset-pw-userid').value = m.id;
+      $('reset-pw-target-text').textContent = `将为成员「${m.full_name || m.email}」(${m.email}) 设置新的登录密码：`;
+      $('reset-pw-input').value = '';
+      openModal('reset-pw-modal');
+      return;
+    }
+
+    const toggleBtn = e.target.closest('[data-member-toggle]');
+    if (toggleBtn) {
+      const uid = toggleBtn.dataset.memberToggle;
+      const nextActive = toggleBtn.dataset.nextActive === 'true';
+      const m = allMembers.find((u) => u.id === uid);
+      if (!m) return;
+      if (!confirm(`确定要${nextActive ? '恢复启用' : '禁用'}账号「${m.full_name || m.email}」吗？`)) return;
+      try {
+        await store.adminToggleUserActive(uid, nextActive);
+        toast(nextActive ? '已恢复该账号权限' : '已禁用该账号', 'success');
+        await refreshAllData();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+  });
+
+  // 提交重置密码
+  $('reset-pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await store.adminResetPassword($('reset-pw-userid').value, $('reset-pw-input').value.trim());
+      toast('成员密码已重置', 'success');
+      closeModal('reset-pw-modal');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // 关闭弹窗
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+  });
+  document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) backdrop.classList.add('hidden');
+    });
+  });
+}
+
+boot();

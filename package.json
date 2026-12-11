@@ -1,0 +1,9 @@
+{
+  "name": "lab-experiment-planner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "科研团队实验计划管理系统（Vercel + Supabase）",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1"
+  }
+}
