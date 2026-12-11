@@ -104,6 +104,7 @@
         </div>
         <nav class="nav-tabs" aria-label="主导航">
           <button id="nav-plans" class="nav-tab active" data-nav="plans">我的实验计划</button>
+          <button id="nav-projects" class="nav-tab hidden" data-nav="projects">项目管理</button>
           <button id="nav-members" class="nav-tab hidden" data-nav="members">成员账号管理</button>
         </nav>
       </div>
@@ -156,6 +157,9 @@
         <!-- 筛选栏 -->
         <div class="filter-bar no-print">
           <input id="filter-search" type="search" class="filter-input filter-search" placeholder="搜索实验名称、所属课题、负责人..." />
+          <select id="filter-project" class="filter-input" aria-label="按项目筛选">
+            <option value="">全部项目</option>
+          </select>
           <select id="filter-member" class="filter-input hidden" aria-label="按成员筛选">
             <option value="">全部成员</option>
           </select>
@@ -166,9 +170,10 @@
             <option value="completed">已完成</option>
           </select>
           <select id="filter-review" class="filter-input" aria-label="按审核状态筛选">
-            <option value="">全部审核状态</option>
-            <option value="pending">待审核</option>
-            <option value="approved">已通过</option>
+            <option value="">全部审批状态</option>
+            <option value="pending">待审批 (0/2)</option>
+            <option value="partial_approved">1/2 待第2位同意</option>
+            <option value="approved">2/2 双管理员通过</option>
             <option value="needs_revision">需修改</option>
           </select>
           <div class="date-range-filter">
@@ -176,6 +181,10 @@
             <span>至</span>
             <input id="filter-date-to" type="date" class="filter-input" title="结束日期不晚于" />
           </div>
+          <label class="group-toggle-label">
+            <input type="checkbox" id="toggle-group-project" checked />
+            <span>按项目分组</span>
+          </label>
           <button id="btn-clear-filters" class="btn btn-sm btn-ghost">清空筛选</button>
         </div>
 
@@ -190,7 +199,7 @@
                   <th id="th-owner" class="hidden">提交成员</th>
                   <th>起止时间</th>
                   <th>状态与进度</th>
-                  <th>审核状态</th>
+                  <th>双管理员审批</th>
                   <th class="no-print text-right">操作</th>
                 </tr>
               </thead>
@@ -205,7 +214,54 @@
         </div>
       </section>
 
-      <!-- ===== 页面 B：成员账号管理（仅管理员可见） ===== -->
+      <!-- ===== 页面 B：项目管理（仅管理员可见） ===== -->
+      <section id="page-projects" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>项目管理</h2>
+            <p class="page-subtitle">管理员可创建和维护不同的科研项目/课题，成员填写实验计划时可直接归类到对应项目。</p>
+          </div>
+        </div>
+
+        <div class="card" style="padding:18px 20px; margin-bottom:16px;">
+          <form id="project-create-form" class="form-grid">
+            <div class="form-group">
+              <label for="new-project-name">项目名称 <span class="req">*</span></label>
+              <input id="new-project-name" type="text" required placeholder="例如：国青基金 - CLL1 筛选课题" />
+            </div>
+            <div class="form-group">
+              <label for="new-project-code">项目编号（可选）</label>
+              <input id="new-project-code" type="text" placeholder="例如：NSFC-2026-01" />
+            </div>
+            <div class="form-group full">
+              <label for="new-project-desc">项目简介（可选）</label>
+              <input id="new-project-desc" type="text" placeholder="简述项目研究方向或负责人信息" />
+            </div>
+            <div class="form-group full" style="margin-bottom:0; text-align:right;">
+              <button type="submit" class="btn btn-primary btn-sm">+ 创建项目</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>项目名称</th>
+                  <th>项目编号</th>
+                  <th>简介</th>
+                  <th>关联计划数</th>
+                  <th class="text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="projects-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 页面 C：成员账号管理（仅管理员可见） ===== -->
       <section id="page-members" class="hidden">
         <div class="page-header">
           <div>
@@ -259,7 +315,13 @@
             <input id="plan-lead" type="text" required placeholder="例如：张三" />
           </div>
           <div class="form-group">
-            <label for="plan-project">所属课题 / 项目</label>
+            <label for="plan-project-select">所属项目 <span class="req">*</span></label>
+            <select id="plan-project-select">
+              <option value="__custom__">自定义填写项目名称...</option>
+            </select>
+          </div>
+          <div id="plan-project-custom-wrap" class="form-group full">
+            <label for="plan-project">自定义项目名称 <span class="req">*</span></label>
             <input id="plan-project" type="text" placeholder="例如：国青基金 - CLL1 筛选课题" />
           </div>
           <div class="form-group">
@@ -318,16 +380,22 @@
           <p id="detail-desc" class="detail-desc"></p>
         </div>
 
-        <!-- 管理员专属审核栏 -->
+        <!-- 双管理员审批进度展示（全员可见） -->
+        <div id="dual-approval-box" class="dual-approval-box">
+          <div class="dual-approval-title">双管理员审批进度（需两位管理员均同意方可通过）</div>
+          <div id="dual-approval-slots" class="dual-approval-slots"></div>
+        </div>
+
+        <!-- 管理员专属审批操作栏 -->
         <div id="admin-review-bar" class="admin-review-bar hidden">
           <div class="review-bar-label">
-            <strong>管理员审核：</strong>
+            <strong>我的审批决定：</strong>
             <span id="review-info-text"></span>
           </div>
           <div class="review-bar-actions">
-            <button type="button" class="btn btn-sm btn-success" data-review-action="approved">✓ 审核通过</button>
-            <button type="button" class="btn btn-sm btn-danger-outline" data-review-action="needs_revision">✎ 需修改</button>
-            <button type="button" class="btn btn-sm btn-outline" data-review-action="pending">重置待审核</button>
+            <button type="button" class="btn btn-sm btn-success" data-review-action="approved">✓ 我同意通过</button>
+            <button type="button" class="btn btn-sm btn-danger-outline" data-review-action="needs_revision">✎ 我认为需修改</button>
+            <button type="button" class="btn btn-sm btn-outline" data-review-action="withdraw">撤回我的决定</button>
           </div>
         </div>
 

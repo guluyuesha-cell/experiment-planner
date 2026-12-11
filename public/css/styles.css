@@ -179,6 +179,7 @@ body {
 .badge-in-progress { background: var(--blue-soft); color: var(--blue); }
 .badge-completed { background: var(--green-soft); color: var(--green); }
 .badge-pending { background: var(--amber-soft); color: var(--amber); }
+.badge-partial { background: #e0f2fe; color: #0369a1; }
 .badge-approved { background: var(--green-soft); color: var(--green); }
 .badge-needs-revision { background: var(--rose-soft); color: var(--rose); }
 .badge-disabled { background: var(--rose-soft); color: var(--rose); }
@@ -545,6 +546,95 @@ input[type="range"] {
   font-size: 13px;
   color: var(--text-muted);
 }
+
+.group-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #334155;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.group-toggle-label input {
+  width: auto;
+}
+
+.project-group-row td {
+  background: #eef2ff !important;
+  color: #312e81;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 9px 14px !important;
+  border-top: 1px solid #c7d2fe;
+  border-bottom: 1px solid #c7d2fe;
+}
+
+.project-group-count {
+  font-weight: 500;
+  font-size: 12px;
+  color: #4f46e5;
+  margin-left: 8px;
+}
+
+.approval-mini-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.approval-mini-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.approval-mini-chip.approved { background: var(--green-soft); color: var(--green); }
+.approval-mini-chip.needs_revision { background: var(--rose-soft); color: var(--rose); }
+
+.dual-approval-box {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+}
+
+.dual-approval-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 8px;
+}
+
+.dual-approval-slots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.approval-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-size: 13px;
+}
+
+.approval-slot.approved { border-color: #a7f3d0; background: #ecfdf5; }
+.approval-slot.needs_revision { border-color: #fecaca; background: #fef2f2; }
 
 /* ===== Cards & Tables ===== */
 .card {

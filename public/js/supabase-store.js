@@ -74,11 +74,59 @@ export class SupabaseStore {
       .select(`
         *,
         owner:profiles!experiment_plans_user_id_fkey(id, full_name, email, role),
-        reviewer:profiles!experiment_plans_reviewed_by_fkey(id, full_name, email)
+        reviewer:profiles!experiment_plans_reviewed_by_fkey(id, full_name, email),
+        approvals:plan_approvals(id, admin_id, decision, updated_at, admin:profiles!plan_approvals_admin_id_fkey(id, full_name, email))
       `)
       .order('updated_at', { ascending: false });
 
     if (error) throw new Error('加载实验计划失败：' + error.message);
+    return data || [];
+  }
+
+  async listProjects() {
+    const { data, error } = await this.client
+      .from('projects')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (error) return [];
+    return data || [];
+  }
+
+  async createProject(payload) {
+    const { data: { user } } = await this.client.auth.getUser();
+    if (!user) throw new Error('请先登录');
+    const { data, error } = await this.client
+      .from('projects')
+      .insert({
+        name: payload.name.trim(),
+        code: (payload.code || '').trim(),
+        description: (payload.description || '').trim(),
+        created_by: user.id
+      })
+      .select()
+      .single();
+    if (error) {
+      if (error.code === '23505') throw new Error('该项目名称已存在');
+      throw new Error('创建项目失败：' + error.message);
+    }
+    return data;
+  }
+
+  async deleteProject(projectId) {
+    const { error } = await this.client
+      .from('projects')
+      .delete()
+      .eq('id', projectId);
+    if (error) throw new Error('删除项目失败：' + error.message);
+  }
+
+  async listAdmins() {
+    const { data, error } = await this.client
+      .from('profiles')
+      .select('id, full_name, email, role')
+      .eq('role', 'admin')
+      .order('created_at', { ascending: true });
+    if (error) return [];
     return data || [];
   }
 
@@ -92,6 +140,7 @@ export class SupabaseStore {
         user_id: user.id,
         title: payload.title,
         lead_name: payload.lead_name,
+        project_id: payload.project_id || null,
         project_name: payload.project_name || '',
         start_date: payload.start_date,
         end_date: payload.end_date,
@@ -110,6 +159,7 @@ export class SupabaseStore {
     const updateData = {
       title: payload.title,
       lead_name: payload.lead_name,
+      project_id: payload.project_id || null,
       project_name: payload.project_name || '',
       start_date: payload.start_date,
       end_date: payload.end_date,
@@ -153,23 +203,33 @@ export class SupabaseStore {
     if (error) throw new Error('删除实验计划失败：' + error.message);
   }
 
-  async reviewPlan(planId, reviewStatus) {
+  async castApproval(planId, decision) {
     const { data: { user } } = await this.client.auth.getUser();
     if (!user) throw new Error('请先登录');
 
-    const { data, error } = await this.client
-      .from('experiment_plans')
-      .update({
-        review_status: reviewStatus,
-        reviewed_by: user.id,
-        reviewed_at: new Date().toISOString()
-      })
-      .eq('id', planId)
-      .select()
-      .single();
+    if (decision === 'withdraw') {
+      const { error } = await this.client
+        .from('plan_approvals')
+        .delete()
+        .eq('plan_id', planId)
+        .eq('admin_id', user.id);
+      if (error) throw new Error('撤回审批决定失败：' + error.message);
+      return;
+    }
 
-    if (error) throw new Error('更新审核状态失败：' + error.message);
-    return data;
+    const { error } = await this.client
+      .from('plan_approvals')
+      .upsert(
+        {
+          plan_id: planId,
+          admin_id: user.id,
+          decision,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'plan_id,admin_id' }
+      );
+
+    if (error) throw new Error('提交审批决定失败：' + error.message);
   }
 
   async getPlanDetails(planId) {

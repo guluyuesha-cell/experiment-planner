@@ -5,6 +5,8 @@ let store = null;
 let currentUser = null;
 let allPlans = [];
 let allMembers = [];
+let allProjects = [];
+let allAdmins = [];
 let activePlanId = null;
 let activeDetails = { logs: [], comments: [], attachments: [] };
 
@@ -15,8 +17,9 @@ const STATUS_MAP = {
 };
 
 const REVIEW_MAP = {
-  pending: { label: '待审核', cls: 'badge-pending' },
-  approved: { label: '已通过', cls: 'badge-approved' },
+  pending: { label: '待审批 (0/2)', cls: 'badge-pending' },
+  partial_approved: { label: '1/2 待第2位同意', cls: 'badge-partial' },
+  approved: { label: '2/2 双管理员通过', cls: 'badge-approved' },
   needs_revision: { label: '需修改', cls: 'badge-needs-revision' }
 };
 
@@ -130,11 +133,12 @@ async function enterApp() {
 
   // 管理员与普通成员界面区分
   $('nav-plans').textContent = isAdmin ? '全员实验总览' : '我的实验计划';
+  $('nav-projects').classList.toggle('hidden', !isAdmin);
   $('nav-members').classList.toggle('hidden', !isAdmin);
   $('plans-page-title').textContent = isAdmin ? '全员实验计划总览' : '我的实验计划';
   $('plans-page-desc').textContent = isAdmin
-    ? '管理员视角：您可以查看、筛选、审核与导出团队全部成员的实验计划。'
-    : '个人视角：您仅可查看和管理自己填写的实验计划，管理员可进行查阅与批注。';
+    ? '管理员视角：按项目区分管理全员实验计划，需两位管理员共同同意方可通过审批。'
+    : '个人视角：您仅可查看和管理自己填写的实验计划，提交后需两位管理员共同同意方可通过。';
   $('filter-member').classList.toggle('hidden', !isAdmin);
   $('th-owner').classList.toggle('hidden', !isAdmin);
 
@@ -144,10 +148,20 @@ async function enterApp() {
 
 async function refreshAllData() {
   try {
-    allPlans = await store.listPlans();
+    const [plans, projects, admins] = await Promise.all([
+      store.listPlans(),
+      store.listProjects(),
+      store.listAdmins()
+    ]);
+    allPlans = plans;
+    allProjects = projects;
+    allAdmins = admins;
+
+    populateProjectFiltersAndSelects();
     if (currentUser.role === 'admin') {
       allMembers = await store.listMembers();
       populateMemberFilter();
+      renderProjectsTable();
       renderMembersTable();
     }
     renderPlans();
@@ -162,11 +176,81 @@ function switchNav(tab) {
     btn.classList.toggle('active', btn.dataset.nav === tab);
   });
   $('page-plans').classList.toggle('hidden', tab !== 'plans');
+  $('page-projects').classList.toggle('hidden', tab !== 'projects');
   $('page-members').classList.toggle('hidden', tab !== 'members');
+  if (tab === 'projects' && currentUser?.role === 'admin') {
+    renderProjectsTable();
+  }
   if (tab === 'members' && currentUser?.role === 'admin') {
     $('admin-api-warning').classList.toggle('hidden', store.adminActionsEnabled);
     renderMembersTable();
   }
+}
+
+// ===== 项目筛选与下拉 =====
+function getAllProjectNames() {
+  const set = new Set();
+  for (const p of allProjects) {
+    if (p.name) set.add(p.name);
+  }
+  for (const plan of allPlans) {
+    const name = (plan.project_name || '').trim();
+    if (name) set.add(name);
+  }
+  return Array.from(set);
+}
+
+function populateProjectFiltersAndSelects() {
+  const names = getAllProjectNames();
+  const filterSel = $('filter-project');
+  const prevFilter = filterSel.value;
+  filterSel.innerHTML = '<option value="">全部项目</option>' +
+    names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('') +
+    '<option value="__unassigned__">未归类项目</option>';
+  filterSel.value = prevFilter;
+
+  const modalSel = $('plan-project-select');
+  const prevModal = modalSel.value;
+  modalSel.innerHTML =
+    allProjects.map((p) => `<option value="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}${p.code ? ` (${esc(p.code)})` : ''}</option>`).join('') +
+    '<option value="__custom__">自定义填写项目名称...</option>';
+  if (prevModal) modalSel.value = prevModal;
+}
+
+function getDualAdminSlots(plan) {
+  const votes = plan.approvals || [];
+  const slots = [];
+  const seenIds = new Set();
+
+  // 先放已注册的管理员（最多2位）
+  for (const adm of allAdmins) {
+    seenIds.add(adm.id);
+    const vote = votes.find((v) => v.admin_id === adm.id);
+    slots.push({
+      label: adm.full_name || adm.email,
+      decision: vote ? vote.decision : 'pending',
+      updated_at: vote ? vote.updated_at : null
+    });
+  }
+  // 补充已有投票但不在 allAdmins 的情况
+  for (const v of votes) {
+    if (!seenIds.has(v.admin_id)) {
+      slots.push({
+        label: v.admin?.full_name || v.admin?.email || '管理员',
+        decision: v.decision,
+        updated_at: v.updated_at
+      });
+    }
+  }
+  // 如果目前只有 1 位管理员注册，补齐第 2 位占位提示
+  while (slots.length < 2) {
+    slots.push({
+      label: `管理员 ${slots.length + 1}（未注册）`,
+      decision: 'pending',
+      updated_at: null
+    });
+  }
+  return slots;
 }
 
 // ===== 筛选与渲染实验计划 =====
@@ -180,6 +264,7 @@ function populateMemberFilter() {
 
 function getFilteredPlans() {
   const q = $('filter-search').value.trim().toLowerCase();
+  const projectFilter = $('filter-project').value;
   const memberId = $('filter-member').value;
   const status = $('filter-status').value;
   const review = $('filter-review').value;
@@ -191,6 +276,14 @@ function getFilteredPlans() {
       const hay = `${p.title} ${p.project_name} ${p.lead_name} ${p.description} ${p.owner?.full_name || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
+    if (projectFilter) {
+      const pName = (p.project_name || '').trim();
+      if (projectFilter === '__unassigned__') {
+        if (pName) return false;
+      } else if (pName !== projectFilter) {
+        return false;
+      }
+    }
     if (memberId && p.user_id !== memberId) return false;
     if (status && p.status !== status) return false;
     if (review && p.review_status !== review) return false;
@@ -200,15 +293,58 @@ function getFilteredPlans() {
   });
 }
 
+function renderPlanRow(p, isAdmin) {
+  const st = STATUS_MAP[p.status] || STATUS_MAP.not_started;
+  const rv = REVIEW_MAP[p.review_status] || REVIEW_MAP.pending;
+  const ownerName = p.owner?.full_name || p.owner?.email || '-';
+  const canEdit = isAdmin || p.user_id === currentUser.id;
+  const slots = getDualAdminSlots(p);
+  const slotHtml = slots.map((s) => {
+    const icon = s.decision === 'approved' ? '✓' : s.decision === 'needs_revision' ? '✎' : '⏳';
+    return `<span class="approval-mini-chip ${s.decision}">${icon} ${esc(s.label)}</span>`;
+  }).join('');
+
+  return `
+    <tr>
+      <td>
+        <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">${esc(p.title)}</div>
+        <div class="plan-project-sub">📁 ${esc(p.project_name || '未归类项目')}</div>
+      </td>
+      <td>${esc(p.lead_name)}</td>
+      ${isAdmin ? `<td>${esc(ownerName)}</td>` : ''}
+      <td style="white-space:nowrap;">${esc(p.start_date)} ~ ${esc(p.end_date)}</td>
+      <td>
+        <span class="badge ${st.cls}">${st.label}</span>
+        <div class="progress-wrap">
+          <div class="progress-bar"><div class="progress-fill" style="width:${Number(p.progress_percent || 0)}%"></div></div>
+          <span class="progress-text">${Number(p.progress_percent || 0)}%</span>
+        </div>
+      </td>
+      <td>
+        <span class="badge ${rv.cls}">${rv.label}</span>
+        <div class="approval-mini-list">${slotHtml}</div>
+      </td>
+      <td class="no-print text-right">
+        <div class="row-actions">
+          <button class="btn btn-xs btn-outline" data-action="detail" data-id="${esc(p.id)}">详情</button>
+          ${canEdit ? `<button class="btn btn-xs btn-outline" data-action="edit" data-id="${esc(p.id)}">编辑</button>` : ''}
+          ${canEdit ? `<button class="btn btn-xs btn-danger-outline" data-action="delete" data-id="${esc(p.id)}">删除</button>` : ''}
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
 function renderPlans() {
   const filtered = getFilteredPlans();
   const isAdmin = currentUser.role === 'admin';
+  const groupByProject = $('toggle-group-project').checked;
 
   // 更新统计卡片（基于当前筛选结果）
   $('stat-total').textContent = filtered.length;
   $('stat-in-progress').textContent = filtered.filter((p) => p.status === 'in_progress').length;
   $('stat-completed').textContent = filtered.filter((p) => p.status === 'completed').length;
-  $('stat-pending').textContent = filtered.filter((p) => p.review_status === 'pending' || p.review_status === 'needs_revision').length;
+  $('stat-pending').textContent = filtered.filter((p) => p.review_status !== 'approved').length;
 
   const tbody = $('plans-tbody');
   const emptyEl = $('plans-empty');
@@ -220,48 +356,63 @@ function renderPlans() {
   }
 
   emptyEl.classList.add('hidden');
-  tbody.innerHTML = filtered.map((p) => {
-    const st = STATUS_MAP[p.status] || STATUS_MAP.not_started;
-    const rv = REVIEW_MAP[p.review_status] || REVIEW_MAP.pending;
-    const ownerName = p.owner?.full_name || p.owner?.email || '-';
-    const canEdit = isAdmin || p.user_id === currentUser.id;
+  if (!groupByProject) {
+    tbody.innerHTML = filtered.map((p) => renderPlanRow(p, isAdmin)).join('');
+    return;
+  }
 
-    return `
-      <tr>
-        <td>
-          <div class="plan-title-cell" data-action="detail" data-id="${esc(p.id)}">${esc(p.title)}</div>
-          <div class="plan-project-sub">${esc(p.project_name || '未填写所属课题')}</div>
-        </td>
-        <td>${esc(p.lead_name)}</td>
-        ${isAdmin ? `<td>${esc(ownerName)}</td>` : ''}
-        <td style="white-space:nowrap;">${esc(p.start_date)} ~ ${esc(p.end_date)}</td>
-        <td>
-          <span class="badge ${st.cls}">${st.label}</span>
-          <div class="progress-wrap">
-            <div class="progress-bar"><div class="progress-fill" style="width:${Number(p.progress_percent || 0)}%"></div></div>
-            <span class="progress-text">${Number(p.progress_percent || 0)}%</span>
-          </div>
-        </td>
-        <td><span class="badge ${rv.cls}">${rv.label}</span></td>
-        <td class="no-print text-right">
-          <div class="row-actions">
-            <button class="btn btn-xs btn-outline" data-action="detail" data-id="${esc(p.id)}">详情</button>
-            ${canEdit ? `<button class="btn btn-xs btn-outline" data-action="edit" data-id="${esc(p.id)}">编辑</button>` : ''}
-            ${canEdit ? `<button class="btn btn-xs btn-danger-outline" data-action="delete" data-id="${esc(p.id)}">删除</button>` : ''}
-          </div>
+  // 按项目分组渲染
+  const groups = new Map();
+  for (const p of filtered) {
+    const key = (p.project_name || '').trim() || '未归类项目';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+
+  const colSpan = isAdmin ? 7 : 6;
+  let html = '';
+  for (const [projectName, list] of groups.entries()) {
+    const approvedCnt = list.filter((x) => x.review_status === 'approved').length;
+    html += `
+      <tr class="project-group-row">
+        <td colspan="${colSpan}">
+          📁 ${esc(projectName)}
+          <span class="project-group-count">共 ${list.length} 条计划 · 已双签通过 ${approvedCnt} 条</span>
         </td>
       </tr>
     `;
-  }).join('');
+    html += list.map((p) => renderPlanRow(p, isAdmin)).join('');
+  }
+  tbody.innerHTML = html;
 }
 
 // ===== 新建 / 编辑实验计划 =====
+function syncProjectCustomVisibility() {
+  const isCustom = $('plan-project-select').value === '__custom__';
+  $('plan-project-custom-wrap').classList.toggle('hidden', !isCustom);
+  $('plan-project').required = isCustom;
+}
+
 function openPlanModal(plan = null) {
+  populateProjectFiltersAndSelects();
   $('plan-id').value = plan ? plan.id : '';
   $('plan-modal-title').textContent = plan ? '编辑实验计划' : '新建实验计划';
   $('plan-title').value = plan ? plan.title : '';
   $('plan-lead').value = plan ? plan.lead_name : (currentUser.full_name || '');
-  $('plan-project').value = plan ? plan.project_name : '';
+
+  const matchedProj = plan
+    ? allProjects.find((pr) => (plan.project_id && pr.id === plan.project_id) || (plan.project_name && pr.name === plan.project_name))
+    : (allProjects.length > 0 ? allProjects[0] : null);
+
+  if (matchedProj) {
+    $('plan-project-select').value = matchedProj.id;
+    $('plan-project').value = matchedProj.name;
+  } else {
+    $('plan-project-select').value = '__custom__';
+    $('plan-project').value = plan ? plan.project_name : '';
+  }
+  syncProjectCustomVisibility();
+
   $('plan-start').value = plan ? plan.start_date : todayStr();
   $('plan-end').value = plan ? plan.end_date : todayStr();
   $('plan-status').value = plan ? plan.status : 'not_started';
@@ -286,10 +437,26 @@ async function handlePlanSubmit(e) {
     return;
   }
 
+  const selVal = $('plan-project-select').value;
+  let projectId = null;
+  let projectName = '';
+  if (selVal === '__custom__') {
+    projectName = $('plan-project').value.trim();
+    if (!projectName) {
+      toast('请填写所属项目名称', 'error');
+      return;
+    }
+  } else {
+    const proj = allProjects.find((p) => p.id === selVal);
+    projectId = proj ? proj.id : null;
+    projectName = proj ? proj.name : '';
+  }
+
   const payload = {
     title: $('plan-title').value.trim(),
     lead_name: $('plan-lead').value.trim(),
-    project_name: $('plan-project').value.trim(),
+    project_id: projectId,
+    project_name: projectName,
     start_date: start,
     end_date: end,
     status: $('plan-status').value,
@@ -360,13 +527,30 @@ function renderDetailHeader(plan) {
   `;
   $('detail-desc').textContent = plan.description || '暂无详细说明。';
 
-  // 管理员审核栏
+  // 双管理员审批进度展示（全员可见）
+  const slots = getDualAdminSlots(plan);
+  $('dual-approval-slots').innerHTML = slots.map((s) => {
+    const badgeCls = s.decision === 'approved' ? 'badge-approved' : s.decision === 'needs_revision' ? 'badge-needs-revision' : 'badge-pending';
+    const statusText = s.decision === 'approved' ? '✓ 已同意' : s.decision === 'needs_revision' ? '✎ 需修改' : '⏳ 待审批';
+    return `
+      <div class="approval-slot ${s.decision}">
+        <div>
+          <strong>${esc(s.label)}</strong>
+          ${s.updated_at ? `<div class="timeline-date">${formatDateTime(s.updated_at)}</div>` : ''}
+        </div>
+        <span class="badge ${badgeCls}">${statusText}</span>
+      </div>
+    `;
+  }).join('');
+
+  // 管理员审批操作栏
   $('admin-review-bar').classList.toggle('hidden', !isAdmin);
   if (isAdmin) {
-    const reviewerText = plan.reviewer
-      ? `最近由 ${plan.reviewer.full_name || plan.reviewer.email} 于 ${formatDateTime(plan.reviewed_at)} 审核`
-      : '尚未审核';
-    $('review-info-text').textContent = reviewerText;
+    const myVote = (plan.approvals || []).find((a) => a.admin_id === currentUser.id);
+    const myText = myVote
+      ? (myVote.decision === 'approved' ? '您当前已「同意通过」' : '您当前已标记「需修改」')
+      : '您尚未表态';
+    $('review-info-text').textContent = myText;
   }
 
   // 仅计划本人可添加每周进展和上传附件
@@ -480,19 +664,26 @@ function renderCommentsList() {
 
 // ===== 导出 Excel / CSV =====
 function buildExportRows() {
-  return getFilteredPlans().map((p) => ({
-    实验名称: p.title,
-    所属课题: p.project_name || '',
-    负责人: p.lead_name,
-    提交成员: p.owner?.full_name || p.owner?.email || '',
-    开始日期: p.start_date,
-    结束日期: p.end_date,
-    执行状态: (STATUS_MAP[p.status] || {}).label || p.status,
-    完成进度: `${p.progress_percent}%`,
-    审核状态: (REVIEW_MAP[p.review_status] || {}).label || p.review_status,
-    实验内容与备注: p.description || '',
-    最近更新时间: formatDateTime(p.updated_at)
-  }));
+  return getFilteredPlans().map((p) => {
+    const slots = getDualAdminSlots(p);
+    const approvalSummary = slots
+      .map((s) => `${s.label}:${s.decision === 'approved' ? '同意' : s.decision === 'needs_revision' ? '需修改' : '待审批'}`)
+      .join(' / ');
+    return {
+      所属项目: p.project_name || '未归类项目',
+      实验名称: p.title,
+      负责人: p.lead_name,
+      提交成员: p.owner?.full_name || p.owner?.email || '',
+      开始日期: p.start_date,
+      结束日期: p.end_date,
+      执行状态: (STATUS_MAP[p.status] || {}).label || p.status,
+      完成进度: `${p.progress_percent}%`,
+      双管理员审批状态: (REVIEW_MAP[p.review_status] || {}).label || p.review_status,
+      两位管理员明细: approvalSummary,
+      实验内容与备注: p.description || '',
+      最近更新时间: formatDateTime(p.updated_at)
+    };
+  });
 }
 
 function exportCSV() {
@@ -536,6 +727,32 @@ function triggerDownload(blob, filename) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ===== 管理员：项目管理 =====
+function renderProjectsTable() {
+  const tbody = $('projects-tbody');
+  if (!tbody) return;
+  if (allProjects.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-empty">暂无项目，请在上方创建您的第一个科研项目。</td></tr>';
+    return;
+  }
+  const countByName = {};
+  for (const p of allPlans) {
+    const k = (p.project_name || '').trim();
+    if (k) countByName[k] = (countByName[k] || 0) + 1;
+  }
+  tbody.innerHTML = allProjects.map((pr) => `
+    <tr>
+      <td><strong>📁 ${esc(pr.name)}</strong></td>
+      <td>${esc(pr.code || '-')}</td>
+      <td>${esc(pr.description || '-')}</td>
+      <td>${countByName[pr.name] || 0} 条</td>
+      <td class="text-right">
+        <button class="btn btn-xs btn-danger-outline" data-del-project="${esc(pr.id)}">删除</button>
+      </td>
+    </tr>
+  `).join('');
 }
 
 // ===== 管理员：成员账号管理 =====
@@ -655,17 +872,53 @@ function bindEvents() {
   });
 
   // 筛选器
-  ['filter-search', 'filter-member', 'filter-status', 'filter-review', 'filter-date-from', 'filter-date-to']
+  ['filter-search', 'filter-project', 'filter-member', 'filter-status', 'filter-review', 'filter-date-from', 'filter-date-to']
     .forEach((id) => $(id).addEventListener('input', renderPlans));
+  $('toggle-group-project').addEventListener('change', renderPlans);
+  $('plan-project-select').addEventListener('change', syncProjectCustomVisibility);
 
   $('btn-clear-filters').addEventListener('click', () => {
     $('filter-search').value = '';
+    $('filter-project').value = '';
     $('filter-member').value = '';
     $('filter-status').value = '';
     $('filter-review').value = '';
     $('filter-date-from').value = '';
     $('filter-date-to').value = '';
     renderPlans();
+  });
+
+  // 管理员：创建 / 删除项目
+  $('project-create-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await store.createProject({
+        name: $('new-project-name').value,
+        code: $('new-project-code').value,
+        description: $('new-project-desc').value
+      });
+      $('new-project-name').value = '';
+      $('new-project-code').value = '';
+      $('new-project-desc').value = '';
+      toast('项目已创建', 'success');
+      await refreshAllData();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  $('projects-tbody').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-del-project]');
+    if (!btn) return;
+    const pr = allProjects.find((x) => x.id === btn.dataset.delProject);
+    if (!pr || !confirm(`确定删除项目「${pr.name}」吗？（已关联的实验计划不会被删除）`)) return;
+    try {
+      await store.deleteProject(pr.id);
+      toast('项目已删除', 'success');
+      await refreshAllData();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   });
 
   // 导出与打印
@@ -711,13 +964,18 @@ function bindEvents() {
     btn.addEventListener('click', () => switchDetailTab(btn.dataset.detailTab));
   });
 
-  // 管理员审核按钮
+  // 管理员审批按钮（双管理员共同同意机制）
   document.querySelectorAll('[data-review-action]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!activePlanId) return;
       try {
-        await store.reviewPlan(activePlanId, btn.dataset.reviewAction);
-        toast('审核状态已更新', 'success');
+        await store.castApproval(activePlanId, btn.dataset.reviewAction);
+        const msgMap = {
+          approved: '已记录您的「同意」决定',
+          needs_revision: '已标记为「需修改」',
+          withdraw: '已撤回您的审批决定'
+        };
+        toast(msgMap[btn.dataset.reviewAction] || '审批决定已更新', 'success');
         await refreshAllData();
         const updated = allPlans.find((p) => p.id === activePlanId);
         if (updated) renderDetailHeader(updated);

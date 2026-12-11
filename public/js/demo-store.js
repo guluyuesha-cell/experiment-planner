@@ -77,9 +77,9 @@ function createSeedData() {
       status: 'not_started',
       progress_percent: 10,
       description: '每组 3 个生物学重复，提取总 RNA 后送测序公司进行 RIN 值质检。',
-      review_status: 'pending',
-      reviewed_by: null,
-      reviewed_at: null,
+      review_status: 'partial_approved',
+      reviewed_by: 'u_admin_1',
+      reviewed_at: '2026-12-09T09:00:00Z',
       created_at: '2026-12-08T14:20:00Z',
       updated_at: now
     },
@@ -172,7 +172,22 @@ function createSeedData() {
     }
   ];
 
-  return { users, plans, logs, comments, attachments, currentUserId: null };
+  const projects = [
+    { id: 'proj_1', name: '国青基金 - CLL1 筛选课题', code: 'NSFC-CLL1', description: 'CLL1 靶点筛选与功能验证项目', created_at: '2026-11-01T08:00:00Z' },
+    { id: 'proj_2', name: '肝功能不全机制研究', code: 'HE-2026', description: '肝性脑病小鼠模型与血氨机制课题', created_at: '2026-11-02T08:00:00Z' },
+    { id: 'proj_3', name: '实验室日常运维', code: 'LAB-OPS', description: '公共试剂采购与细胞库管理', created_at: '2026-11-03T08:00:00Z' }
+  ];
+
+  const approvals = [
+    { id: 'ap_1', plan_id: 'p_1', admin_id: 'u_admin_1', decision: 'approved', updated_at: '2026-12-03T10:00:00Z' },
+    { id: 'ap_2', plan_id: 'p_1', admin_id: 'u_admin_2', decision: 'approved', updated_at: '2026-12-03T11:30:00Z' },
+    { id: 'ap_3', plan_id: 'p_2', admin_id: 'u_admin_1', decision: 'approved', updated_at: '2026-12-09T09:00:00Z' },
+    { id: 'ap_4', plan_id: 'p_3', admin_id: 'u_admin_2', decision: 'needs_revision', updated_at: '2026-12-09T16:15:00Z' },
+    { id: 'ap_5', plan_id: 'p_4', admin_id: 'u_admin_1', decision: 'approved', updated_at: '2026-12-05T16:00:00Z' },
+    { id: 'ap_6', plan_id: 'p_4', admin_id: 'u_admin_2', decision: 'approved', updated_at: '2026-12-05T17:00:00Z' }
+  ];
+
+  return { users, projects, plans, approvals, logs, comments, attachments, currentUserId: null };
 }
 
 export class DemoStore {
@@ -278,9 +293,53 @@ export class DemoStore {
       .map((p) => ({
         ...p,
         owner: this._stripPassword(state.users.find((u) => u.id === p.user_id)),
-        reviewer: this._stripPassword(state.users.find((u) => u.id === p.reviewed_by))
+        reviewer: this._stripPassword(state.users.find((u) => u.id === p.reviewed_by)),
+        approvals: (state.approvals || [])
+          .filter((a) => a.plan_id === p.id)
+          .map((a) => ({
+            ...a,
+            admin: this._stripPassword(state.users.find((u) => u.id === a.admin_id))
+          }))
       }))
       .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  }
+
+  async listProjects() {
+    const state = this._read();
+    return state.projects || [];
+  }
+
+  async createProject(payload) {
+    const state = this._read();
+    const user = this._requireUser(state);
+    if (user.role !== 'admin') throw new Error('仅管理员可创建项目');
+    const name = payload.name.trim();
+    state.projects = state.projects || [];
+    if (state.projects.some((p) => p.name === name)) throw new Error('该项目名称已存在');
+    const proj = {
+      id: uid(),
+      name,
+      code: (payload.code || '').trim(),
+      description: (payload.description || '').trim(),
+      created_by: user.id,
+      created_at: new Date().toISOString()
+    };
+    state.projects.push(proj);
+    this._write(state);
+    return proj;
+  }
+
+  async deleteProject(projectId) {
+    const state = this._read();
+    const user = this._requireUser(state);
+    if (user.role !== 'admin') throw new Error('仅管理员可删除项目');
+    state.projects = (state.projects || []).filter((p) => p.id !== projectId);
+    this._write(state);
+  }
+
+  async listAdmins() {
+    const state = this._read();
+    return state.users.filter((u) => u.role === 'admin').map((u) => this._stripPassword(u));
   }
 
   async createPlan(payload) {
@@ -326,6 +385,7 @@ export class DemoStore {
     plan.description = payload.description || '';
     if (payload.resetReviewToPending && plan.review_status === 'needs_revision') {
       plan.review_status = 'pending';
+      state.approvals = (state.approvals || []).filter((a) => a.plan_id !== planId);
     }
     plan.updated_at = new Date().toISOString();
     this._write(state);
@@ -346,16 +406,36 @@ export class DemoStore {
     this._write(state);
   }
 
-  async reviewPlan(planId, reviewStatus) {
+  async castApproval(planId, decision) {
     const state = this._read();
     const user = this._requireUser(state);
-    if (user.role !== 'admin') throw new Error('仅管理员可执行审核操作');
+    if (user.role !== 'admin') throw new Error('仅管理员可执行审批操作');
     const plan = state.plans.find((p) => p.id === planId);
     if (!plan) throw new Error('实验计划不存在');
 
-    plan.review_status = reviewStatus;
-    plan.reviewed_by = user.id;
-    plan.reviewed_at = new Date().toISOString();
+    state.approvals = state.approvals || [];
+    state.approvals = state.approvals.filter((a) => !(a.plan_id === planId && a.admin_id === user.id));
+    if (decision !== 'withdraw') {
+      state.approvals.push({
+        id: uid(),
+        plan_id: planId,
+        admin_id: user.id,
+        decision,
+        updated_at: new Date().toISOString()
+      });
+    }
+
+    const planVotes = state.approvals.filter((a) => a.plan_id === planId);
+    const revCount = planVotes.filter((a) => a.decision === 'needs_revision').length;
+    const appCount = planVotes.filter((a) => a.decision === 'approved').length;
+
+    if (revCount > 0) plan.review_status = 'needs_revision';
+    else if (appCount >= 2) plan.review_status = 'approved';
+    else if (appCount === 1) plan.review_status = 'partial_approved';
+    else plan.review_status = 'pending';
+
+    plan.reviewed_by = planVotes.length ? user.id : null;
+    plan.reviewed_at = planVotes.length ? new Date().toISOString() : null;
     plan.updated_at = new Date().toISOString();
     this._write(state);
     return plan;

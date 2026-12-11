@@ -412,3 +412,29 @@ create policy "storage_experiment_files_delete" on storage.objects
       or public.is_admin()
     )
   );
+
+-- ============================================================================
+-- 第 9 步：授予 authenticated 角色表访问权限（受 RLS 严格约束）并补齐已注册用户资料
+-- ============================================================================
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.experiment_plans to authenticated;
+grant select, insert, update, delete on public.progress_logs to authenticated;
+grant select, insert, update, delete on public.plan_comments to authenticated;
+grant select, insert, update, delete on public.plan_attachments to authenticated;
+grant select on public.admin_whitelist to authenticated;
+grant execute on function public.is_admin() to authenticated;
+grant execute on function public.is_active_user() to authenticated;
+
+insert into public.profiles (id, email, full_name, role, is_active)
+select
+  u.id,
+  lower(u.email),
+  coalesce(nullif(trim(u.raw_user_meta_data ->> 'full_name'), ''), split_part(u.email, '@', 1)),
+  case when exists (select 1 from public.admin_whitelist aw where lower(aw.email) = lower(u.email))
+       then 'admin' else 'member' end,
+  true
+from auth.users u
+on conflict (id) do update
+  set role = case when exists (select 1 from public.admin_whitelist aw where lower(aw.email) = lower(excluded.email))
+                  then 'admin' else public.profiles.role end;
